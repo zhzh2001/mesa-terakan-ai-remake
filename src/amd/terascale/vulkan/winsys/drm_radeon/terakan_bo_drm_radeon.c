@@ -267,7 +267,10 @@ terakan_bo_drm_radeon_allocate_device_memory(
 
    terakan_bo_init(&bo->base, &device->base, size);
 
-   bo->domains = initial_domains;
+   /* Allow TTM to spill DEVICE_LOCAL BOs to GTT during CS validation when the
+    * working set exceeds dedicated VRAM, while still preferring VRAM first.
+    */
+   bo->domains = initial_domains | RADEON_GEM_DOMAIN_GTT;
 
    bo->handle = gem_create_arguments.handle;
 
