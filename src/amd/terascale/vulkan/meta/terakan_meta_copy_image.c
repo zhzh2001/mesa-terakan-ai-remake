@@ -561,6 +561,15 @@ terakan_meta_copy_image_multisample_color(struct terakan_gfx_command_writer * co
       return false;
    }
 
+   if (terakan_image_surface_has_color_metadata(&src_image->surface)) {
+      for (uint32_t region_index = 0; region_index < copy_info->regionCount; ++region_index) {
+         VkImageCopy2 const * const region = &copy_info->pRegions[region_index];
+         terakan_meta_decompress_color_msaa(command_writer, src_image,
+                                            region->srcSubresource.baseArrayLayer,
+                                            region->srcSubresource.layerCount);
+      }
+   }
+
    uint32_t const sample_count = (uint32_t)src_image->vk.samples;
    unsigned const samples_log2 = util_logbase2(sample_count);
 
@@ -690,6 +699,14 @@ terakan_meta_copy_image_multisample_color(struct terakan_gfx_command_writer * co
       command_writer, TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_DATA |
                          TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS |
                          TERAKAN_BARRIER_ACTION_INV_TC);
+   if (terakan_image_surface_has_color_metadata(&dst_image->surface)) {
+      for (uint32_t region_index = 0; region_index < copy_info->regionCount; ++region_index) {
+         VkImageCopy2 const * const region = &copy_info->pRegions[region_index];
+         terakan_barrier_initialize_color_metadata(command_writer, dst_image,
+                                                   region->dstSubresource.baseArrayLayer,
+                                                   region->dstSubresource.layerCount);
+      }
+   }
    return true;
 }
 

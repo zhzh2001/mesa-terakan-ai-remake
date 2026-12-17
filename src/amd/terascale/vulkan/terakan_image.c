@@ -1859,9 +1859,7 @@ terakan_image_create_color_descriptor(
          bool const sampled_by_the_shader_resolve =
             view_format.number_type == TERASCALE_FORMAT_NUMBER_TYPE_UINT ||
             view_format.number_type == TERASCALE_FORMAT_NUMBER_TYPE_SINT;
-         if ((image->vk.usage &
-              (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) == 0 &&
-             !sampled_by_the_shader_resolve) {
+         if (!sampled_by_the_shader_resolve) {
             descriptor_out->info |= S_028C70_COMPRESSION(true);
             descriptor_out->info |= S_028C70_FAST_CLEAR(true);
          }

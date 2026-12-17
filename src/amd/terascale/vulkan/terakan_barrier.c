@@ -742,11 +742,26 @@ terakan_CmdPipelineBarrier2(VkCommandBuffer const commandBuffer,
        * mapping before the first color use. See terakan_barrier_initialize_color_metadata().
        */
       struct terakan_image const * const image = terakan_image_from_handle(barrier->image);
-      if (barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
-          (barrier->subresourceRange.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0) {
-         terakan_barrier_initialize_color_metadata(
-            command_writer, image, barrier->subresourceRange.baseArrayLayer,
-            barrier->subresourceRange.layerCount);
+      if ((barrier->subresourceRange.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0 &&
+          terakan_image_surface_has_color_metadata(&image->surface)) {
+         if (barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            terakan_barrier_initialize_color_metadata(
+               command_writer, image, barrier->subresourceRange.baseArrayLayer,
+               barrier->subresourceRange.layerCount);
+         } else if ((barrier->oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+                     barrier->oldLayout == VK_IMAGE_LAYOUT_GENERAL ||
+                     barrier->oldLayout == VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL) &&
+                    (barrier->newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+                     barrier->newLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL ||
+                     (barrier->newLayout == VK_IMAGE_LAYOUT_GENERAL &&
+                      (barrier->dstAccessMask &
+                       (VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                        VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+                        VK_ACCESS_2_MEMORY_READ_BIT)) != 0))) {
+            terakan_meta_decompress_color_msaa(command_writer, image,
+                                               barrier->subresourceRange.baseArrayLayer,
+                                               barrier->subresourceRange.layerCount);
+         }
       }
       if ((barrier->subresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
           barrier->subresourceRange.baseMipLevel == 0 &&

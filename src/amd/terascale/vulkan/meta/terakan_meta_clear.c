@@ -991,6 +991,91 @@ terakan_meta_decompress_depth_in_place(struct terakan_gfx_command_writer * const
       TERAKAN_BARRIER_ACTION_INV_TC;
 }
 
+void
+terakan_meta_decompress_color_msaa(struct terakan_gfx_command_writer * const command_writer,
+                                   struct terakan_image const * const image,
+                                   uint32_t const base_array_layer,
+                                   uint32_t const requested_layer_count)
+{
+   if (image == NULL || image->bo == NULL ||
+       !terakan_image_surface_has_color_metadata(&image->surface)) {
+      return;
+   }
+   struct terascale_format_info const view_format = image->format_info.aspect_formats[0];
+   if (view_format.number_type == TERASCALE_FORMAT_NUMBER_TYPE_UINT ||
+       view_format.number_type == TERASCALE_FORMAT_NUMBER_TYPE_SINT) {
+      return;
+   }
+   uint32_t const max_layers = image->vk.array_layers;
+   if (base_array_layer >= max_layers) {
+      return;
+   }
+   uint32_t const layer_count =
+      requested_layer_count == VK_REMAINING_ARRAY_LAYERS
+         ? (max_layers - base_array_layer)
+         : MIN2(requested_layer_count, max_layers - base_array_layer);
+   if (layer_count == 0) {
+      return;
+   }
+
+   struct terakan_image_descriptor_create_info const desc_info = {
+      .image = image,
+      .image_aspect_index = 0,
+      .view_format = view_format,
+      .subresource_range =
+         {
+            .base_mip_level = 0,
+            .max_level_count = 1,
+            .base_z_or_array_layer = base_array_layer,
+            .max_depth_or_layer_count = layer_count,
+         },
+   };
+   struct terakan_color_descriptor color_desc;
+   struct terakan_color_meta_descriptor meta_desc;
+   if (unlikely(!terakan_image_create_color_descriptor(&desc_info, V_028C70_TEXTURE2DARRAY, &color_desc, &meta_desc))) {
+      return;
+   }
+   if ((color_desc.info & (S_028C70_COMPRESSION(true) | S_028C70_FAST_CLEAR(true))) == 0) {
+      return;
+   }
+
+   terakan_barrier_emit_pending_actions(command_writer, TERAKAN_BARRIER_ACTIONS_ALL);
+
+   unsigned const samples_log2 = util_logbase2((uint32_t)image->vk.samples);
+   struct terakan_meta_config_draw_begin_options const meta_begin_options = {
+      .vgt_primitive_type = V_008958_DI_PT_RECTLIST,
+      .cb_and_db_shader_control_mode = TERAKAN_META_CONFIG_DRAW_BEGIN_CB_MODE_DYNAMIC,
+      .rasterization =
+         {
+            .enable = true,
+            .msaa_num_samples_log2 = samples_log2,
+            .msaa_num_anchor_samples_log2 = samples_log2,
+         },
+   };
+   terakan_meta_config_draw_begin(command_writer, &meta_begin_options);
+
+   terakan_meta_config_draw_set_db_depth_control(command_writer, 0);
+   terakan_meta_config_draw_set_cb_color_control_for_mode(command_writer, V_028808_CB_DECOMPRESS);
+   struct terakan_bo const * const bos[1] = {image->bo};
+   terakan_meta_config_draw_set_cb_rtvs_and_db_shader_control(
+      command_writer, 0xFu, bos, &color_desc, &meta_desc,
+      TERAKAN_SHADER_DB_SHADER_CONTROL_IDENTITY);
+
+   terakan_meta_config_draw_set_sq_pgm_vs(command_writer,
+                                          TERAKAN_META_SHADER_POSITION_AND_LAYER_FROM_INDEX_VS);
+   terakan_meta_config_draw_set_sq_pgm_ps(command_writer, TERAKAN_META_SHADER_DUMMY_OPAQUE_PS);
+
+   struct terakan_screen_rect const rect = {
+      .bounds = {{0, 0}, {image->vk.extent.width, image->vk.extent.height}},
+   };
+   terakan_meta_draw_rect(command_writer, rect, layer_count);
+
+   command_writer->pending_barrier_actions |=
+      TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_DATA |
+      TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_META |
+      TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS | TERAKAN_BARRIER_ACTION_INV_TC;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 terakan_CmdClearAttachments(VkCommandBuffer const commandBuffer, uint32_t const attachmentCount,
                             VkClearAttachment const * const pAttachments, uint32_t const rectCount,

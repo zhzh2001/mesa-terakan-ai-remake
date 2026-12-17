@@ -198,6 +198,10 @@ void terakan_meta_decompress_depth_in_place(struct terakan_gfx_command_writer * 
                                             struct terakan_image const * image,
                                             uint32_t base_array_layer, uint32_t layer_count);
 
+void terakan_meta_decompress_color_msaa(struct terakan_gfx_command_writer * command_writer,
+                                        struct terakan_image const * image,
+                                        uint32_t base_array_layer, uint32_t layer_count);
+
 #define TERAKAN_META_QUERY_ACCUM_UAV_CP_COHER_CNTL                                                 \
    (S_0085F0_CB0_DEST_BASE_ENA(1) | S_0085F0_SMX_ACTION_ENA(1))
 
