@@ -1302,6 +1302,22 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
       shader->push_constants_usage.app_extent_bytes =
          pipeline_layout->shader_app_push_constants_extents_bytes[shader_stage];
 
+      if (shader_stage == MESA_SHADER_VERTEX && !pipeline_has_tessellation &&
+          !pipeline_has_geometry &&
+          !BITSET_TEST(state.dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
+          state.ia != NULL && state.ia->primitive_topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST) {
+         bool demoted_psiz = false;
+         nir_foreach_shader_out_variable (var, nir) {
+            if (var->data.location == VARYING_SLOT_PSIZ) {
+               var->data.mode = nir_var_shader_temp;
+               demoted_psiz = true;
+            }
+         }
+         if (demoted_psiz) {
+            nir_fixup_deref_modes(nir);
+         }
+      }
+
       terakan_shader_lower_and_optimize_post_link(
          nir, pipeline_layout, &shader->sqk_usage, shader->uavs_for_mutable_resources_needed,
          &shader->push_constants_usage.driver_constants, &shader->fs.rtv_dsb_uncompacted_exports);

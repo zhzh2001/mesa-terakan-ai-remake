@@ -171,6 +171,36 @@ terakan_shader_spirv_to_nir(struct terakan_device * const device, size_t const s
     * It runs before nir_lower_sysvals_to_varyings below so that the gl_FragCoord access it
     * introduces is turned into the varying the backend expects, the same as any other use.
     */
+   {
+      bool spv_progress;
+      do {
+         spv_progress = false;
+         NIR_PASS(spv_progress, nir, nir_opt_constant_folding);
+         NIR_PASS(spv_progress, nir, nir_opt_dce);
+         NIR_PASS(spv_progress, nir, nir_opt_dead_cf);
+      } while (spv_progress);
+      NIR_PASS(_, nir, nir_remove_dead_variables, nir_var_shader_out, NULL);
+      if (nir->info.clip_distance_array_size || nir->info.cull_distance_array_size) {
+         bool has_clip_dist = false;
+         bool has_cull_dist = false;
+         nir_foreach_shader_out_variable (var, nir) {
+            if (var->data.location == VARYING_SLOT_CLIP_DIST0 ||
+                var->data.location == VARYING_SLOT_CLIP_DIST1) {
+               has_clip_dist = true;
+            } else if (var->data.location == VARYING_SLOT_CULL_DIST0 ||
+                       var->data.location == VARYING_SLOT_CULL_DIST1) {
+               has_cull_dist = true;
+            }
+         }
+         if (!has_clip_dist) {
+            nir->info.clip_distance_array_size = 0;
+         }
+         if (!has_cull_dist) {
+            nir->info.cull_distance_array_size = 0;
+         }
+      }
+   }
+
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, nir_lower_input_attachments, &(nir_input_attachment_options){});
    }
@@ -453,13 +483,36 @@ terakan_nir_lower_draw_parameters_instr(
    }
 
    b->cursor = nir_before_instr(&intrin->instr);
-   nir_def * const replacement = terakan_nir_load_raw_resource_buffer(
-      b, num_components, 32, ACCESS_CAN_REORDER, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS,
-      nir_imm_int(b, 0), (unsigned)byte_offset, nir_imm_int(b, 0));
+   nir_def * replacement;
+   uint32_t const first_dword = (uint32_t)byte_offset >> 2;
+   uint32_t const first_vec4 = first_dword >> 2;
+   unsigned const first_comp = first_dword & 3;
+   if (first_comp + num_components <= 4) {
+      replacement = nir_load_kcache_r600(
+         b, num_components, 32, nir_imm_zero(b, 1, 32), .access = ACCESS_CAN_REORDER,
+         .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS, .base = first_vec4,
+         .component = first_comp);
+   } else {
+      unsigned const c0 = 4 - first_comp;
+      unsigned const c1 = num_components - c0;
+      nir_def * const l0 = nir_load_kcache_r600(
+         b, c0, 32, nir_imm_zero(b, 1, 32), .access = ACCESS_CAN_REORDER,
+         .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS, .base = first_vec4,
+         .component = first_comp);
+      nir_def * const l1 = nir_load_kcache_r600(
+         b, c1, 32, nir_imm_zero(b, 1, 32), .access = ACCESS_CAN_REORDER,
+         .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS, .base = first_vec4 + 1, .component = 0);
+      nir_def * comps[4];
+      for (unsigned i = 0; i < c0; ++i)
+         comps[i] = nir_channel(b, l0, i);
+      for (unsigned i = 0; i < c1; ++i)
+         comps[c0 + i] = nir_channel(b, l1, i);
+      replacement = nir_vec(b, comps, num_components);
+   }
    nir_def_replace(&intrin->def, replacement);
 
    *state->driver_push_constants_used |= BITFIELD_BIT(driver_index);
-   BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
+   state->sqk_usage->kcache |= BITFIELD_BIT(TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS);
    return true;
 }
 
@@ -503,10 +556,15 @@ terakan_shader_lower_and_optimize_post_link(
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
    do {
       progress = false;
+      NIR_PASS(progress, nir, nir_opt_constant_folding);
       NIR_PASS(progress, nir, nir_remove_dead_variables, nir_var_function_temp, NULL);
       NIR_PASS(progress, nir, nir_opt_dce);
       NIR_PASS(progress, nir, nir_opt_dead_cf);
    } while (progress);
+   NIR_PASS(_, nir, nir_remove_dead_variables, nir_var_shader_out, NULL);
+   if (nir->info.stage != MESA_SHADER_COMPUTE && nir->info.stage != MESA_SHADER_FRAGMENT) {
+      nir_assign_io_var_locations(nir, nir_var_shader_out, &nir->num_outputs, nir->info.stage);
+   }
 
    /*
     * Gallium's SFN draw-parameter and NumWorkgroups paths read its private info buffers, while
