@@ -245,6 +245,11 @@ terakan_AllocateMemory(VkDevice const deviceHandle,
    VkMemoryPropertyFlags const memory_property_flags =
       physical_device->memory_properties.memoryTypes[device_memory->vk.memory_type_index]
          .propertyFlags;
+   if (memory_property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+      uint64_t page_size = 4096;
+      os_get_page_size(&page_size);
+      bo_size = ALIGN_POT(bo_size, (VkDeviceSize)page_size);
+   }
 
    /* Implementations must validate external handle usage requirements. */
    VkExternalMemoryHandleTypeFlags const import_handle_type = device_memory->vk.import_handle_type;
