@@ -1439,8 +1439,9 @@ terakan_app_config_draw_apply_db_render_override(
 {
    terakan_hw_config_draw_set_db_render_override(
       &command_writer->hw_config_draw,
-      S_02800C_DISABLE_VIEWPORT_CLAMP(command_writer->app_config_draw.db_render_override_
-                                         .from_apply_pa_vport.disable_viewport_clamp));
+      TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE |
+         S_02800C_DISABLE_VIEWPORT_CLAMP(command_writer->app_config_draw.db_render_override_
+                                            .from_apply_pa_vport.disable_viewport_clamp));
 }
 
 static void

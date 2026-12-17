@@ -993,6 +993,46 @@ terakan_image_surface_compute(VkImageCreateInfo const * const image_create_info,
          surface_aspect->offset_in_memory_bytes_shr8 + surface_aspect->size_bytes_shr8;
    }
 
+   if ((image_create_info->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0 &&
+       (image_create_info->usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0 &&
+       (terakan_format_aspect_map_aspect_masks[format_info->aspect_map] &
+        VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
+       image_create_info->imageType == VK_IMAGE_TYPE_2D &&
+       surface_out->aspects[0].levels[0].array_mode == V_028C70_ARRAY_2D_TILED_THIN1) {
+      unsigned const num_pipes = 1u << physical_device->tiling_info.pipes_log2;
+      unsigned cl_width = 0, cl_height = 0;
+      switch (num_pipes) {
+      case 1: cl_width = 32; cl_height = 16; break;
+      case 2: cl_width = 32; cl_height = 32; break;
+      case 4: cl_width = 64; cl_height = 32; break;
+      case 8: cl_width = 64; cl_height = 64; break;
+      case 16: cl_width = 128; cl_height = 64; break;
+      default: break;
+      }
+      if (cl_width != 0) {
+         struct terakan_image_surface_level const * const level0 =
+            &surface_out->aspects[0].levels[0];
+         uint32_t const w = ALIGN_POT(level0->aligned_extent_surfels[0], cl_width * 8u);
+         uint32_t const h = ALIGN_POT(level0->aligned_extent_surfels[1], cl_height * 8u);
+         uint64_t const slice_bytes = ((uint64_t)w * (uint64_t)h / 64u) * 4u;
+         uint32_t const base_align =
+            num_pipes << physical_device->tiling_info.pipe_interleave_bytes_log2;
+         uint64_t const htile_size =
+            (uint64_t)image_create_info->arrayLayers * ALIGN_POT(slice_bytes, (uint64_t)base_align);
+         uint32_t const base_align_shr8 = MAX2(1u, base_align >> 8);
+         uint32_t const htile_offset_shr8 = ALIGN_POT(surface_out->size_bytes_shr8, base_align_shr8);
+         if (htile_size <= ((uint64_t)UINT32_MAX << 8) &&
+             (uint64_t)htile_offset_shr8 + (htile_size >> 8) <= UINT32_MAX) {
+            surface_out->htile.alignment_bytes_shr8 = base_align_shr8;
+            surface_out->htile.offset_in_memory_bytes_shr8 = htile_offset_shr8;
+            surface_out->htile.size_bytes_shr8 = (uint32_t)(htile_size >> 8);
+            surface_out->alignment_bytes_shr8 =
+               MAX2(surface_out->alignment_bytes_shr8, base_align_shr8);
+            surface_out->size_bytes_shr8 = htile_offset_shr8 + surface_out->htile.size_bytes_shr8;
+         }
+      }
+   }
+
    if (image_create_info->samples > VK_SAMPLE_COUNT_1_BIT &&
        (terakan_format_aspect_map_aspect_masks[format_info->aspect_map] &
         VK_IMAGE_ASPECT_COLOR_BIT) != 0) {
@@ -1799,25 +1839,12 @@ terakan_image_create_color_descriptor(
    if (meta_descriptor_out_opt != NULL) {
       *meta_descriptor_out_opt = terakan_color_meta_descriptor_create_disabled(descriptor_out);
       if (terakan_image_surface_has_color_metadata(&image->surface)) {
-         /* Compressed CB writes and fast clears are only safe while every read of the surface also
-          * goes through CB, which understands CMASK. A texture fetch does not: `TXF_MS` reads FMASK
-          * and then addresses the fragment planes directly, with nothing consulting CMASK. With
-          * compression enabled the CB is free to leave planes other than the one it actually wrote
-          * untouched -- a fast clear in particular updates CMASK only -- so a per-sample fetch of a
-          * sampled image reads whatever the previous owner of that memory left in the planes the CB
-          * skipped.
-          *
-          * Real drivers resolve this with an FMASK/CMASK decompress (fast-clear-eliminate plus
-          * FMASK expand) before the surface is sampled. Terakan does not implement one yet, so
-          * sampled multisample colour images have to be written uncompressed instead. This costs
-          * the fast-clear and compression bandwidth win for those images only; images that are
-          * never sampled keep both.
-          *
-          * Measured on real CAICOS hardware with terakan_color_msaa_fetch_test: with compression
-          * enabled, every sample index that FMASK maps to a plane the CB had not written read back
-          * garbage, and forcing FMASK to all-zeros (pointing every sample at plane 0, the one plane
-          * a fast clear does write) made all of 2x/4x/8x pass -- which is what isolated this to the
-          * planes not being written rather than to FMASK addressing or decoding.
+         /* Compressed CB writes and fast clears are safe for sampled non-integer MSAA colour
+          * images because an in-place `CB_DECOMPRESS` pass expands CMASK/FMASK before texture
+          * fetches (`TXF_MS`) read the surface (on layout transitions to shader-read / read-only /
+          * general and before partial MSAA colour meta copies). Integer formats still stay
+          * uncompressed because Vulkan resolves them via shader `txf_ms` even without
+          * `VK_IMAGE_USAGE_SAMPLED_BIT`.
           */
          /* An integer format is sampled whether or not the application asked for it: Vulkan
           * resolves one by selecting a sample rather than averaging, which `CB_RESOLVE` cannot do,
@@ -1994,7 +2021,18 @@ terakan_image_create_depth_stencil_descriptor(
                                  surface_main_aspect_level->aligned_extent_surfels[1] / 64 -
                               1);
 
-   /* TODO(Triang3l): HTile. */
+   if (terakan_image_surface_has_htile(&image->surface) &&
+       view_depth_format != TERASCALE_R8XX_DEPTH_FORMAT_INVALID &&
+       subresource_range->base_mip_level == 0) {
+      descriptor_out->z_info |= S_028040_TILE_SURFACE_ENABLE(1);
+      descriptor_out->htile_data_base =
+         image_va_shr8 + image->surface.htile.offset_in_memory_bytes_shr8;
+      descriptor_out->htile_surface =
+         S_028ABC_HTILE_WIDTH(1) | S_028ABC_HTILE_HEIGHT(1) | S_028ABC_FULL_CACHE(1);
+   } else {
+      descriptor_out->htile_data_base = 0;
+      descriptor_out->htile_surface = 0;
+   }
 
    return true;
 }

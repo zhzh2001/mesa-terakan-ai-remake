@@ -1184,4 +1184,9 @@ terakan_CmdCopyImageToBuffer2(VkCommandBuffer const commandBuffer,
       &command_writer->hw_config_sqk, meta_resource_index,
       saved_fs_resource_bound ? saved_fs_resource.bo : NULL,
       saved_fs_resource_bound ? &saved_fs_resource.descriptor : NULL);
+
+   if ((image->vk.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
+       terakan_image_surface_has_htile(&image->surface)) {
+      terakan_barrier_initialize_depth_metadata(command_writer, image);
+   }
 }

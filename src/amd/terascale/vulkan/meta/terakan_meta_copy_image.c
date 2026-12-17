@@ -877,6 +877,10 @@ terakan_CmdCopyImage2(VkCommandBuffer const commandBuffer,
             terakan_cp_dma_copy(command_writer, src_image->bo, src_va, TERAKAN_BO_PRIORITY_CP_DMA,
                                 dst_image->bo, dst_va, TERAKAN_BO_PRIORITY_CP_DMA, size_bytes);
          }
+         if ((dst_image->vk.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
+             terakan_image_surface_has_htile(&dst_image->surface)) {
+            terakan_barrier_initialize_depth_metadata(command_writer, dst_image);
+         }
          return;
       }
    }

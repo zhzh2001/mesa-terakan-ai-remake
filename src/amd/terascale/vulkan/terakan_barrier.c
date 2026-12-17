@@ -27,6 +27,7 @@
 #include "terakan_device.h"
 #include "terakan_entrypoints.h"
 #include "terakan_image.h"
+#include "meta/terakan_meta.h"
 #include "terakan_physical_device.h"
 
 #include "gallium/drivers/r600/evergreend.h"
@@ -622,6 +623,7 @@ terakan_barrier_initialize_color_metadata(
    VkDeviceSize const slice_size = (VkDeviceSize)image->surface.fmask.slice_size_bytes_shr8 << 8;
    command_writer->post_buffer_copy_write_barrier_actions |=
       TERAKAN_BARRIER_ACTION_SYNC_ME_TO_CP_DMA;
+   command_writer->dirty_barrier_actions |= TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_META;
    terakan_cp_dma_fill(
       command_writer, identity_fmask[sample_count_log2], image->bo,
       image->va + ((VkDeviceSize)image->surface.fmask.offset_in_memory_bytes_shr8 << 8) +
@@ -635,6 +637,58 @@ terakan_barrier_initialize_color_metadata(
       image->va + ((VkDeviceSize)image->surface.cmask.offset_in_memory_bytes_shr8 << 8) +
          cmask_slice_size * base_slice,
       TERAKAN_BO_PRIORITY_SEPARATE_META, cmask_slice_size * slice_count);
+}
+
+void
+terakan_barrier_initialize_depth_metadata(struct terakan_gfx_command_writer * const command_writer,
+                                          struct terakan_image const * const image)
+{
+   if (image == NULL || image->bo == NULL || !terakan_image_surface_has_htile(&image->surface)) {
+      return;
+   }
+   VkDeviceSize const htile_size = (VkDeviceSize)image->surface.htile.size_bytes_shr8 << 8;
+   /* 0xFFFC000F = expanded (ZMASK=0xF), full depth range [0.0, 1.0]. Safe even without clear. */
+   command_writer->post_buffer_copy_write_barrier_actions |=
+      TERAKAN_BARRIER_ACTION_SYNC_ME_TO_CP_DMA;
+   command_writer->pending_barrier_actions |=
+      TERAKAN_BARRIER_ACTION_SYNC_ME_TO_CP_DMA | TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_META;
+   command_writer->dirty_barrier_actions |= TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_META;
+   terakan_cp_dma_fill(
+      command_writer, 0xFFFC000Fu, image->bo,
+      image->va + ((VkDeviceSize)image->surface.htile.offset_in_memory_bytes_shr8 << 8),
+      TERAKAN_BO_PRIORITY_SEPARATE_META, htile_size);
+}
+
+static bool
+terakan_layout_may_have_compressed_depth(VkImageLayout const layout)
+{
+   switch (layout) {
+   case VK_IMAGE_LAYOUT_GENERAL:
+   case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+   case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
+   case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
+   case VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+terakan_layout_needs_decompressed_depth(VkImageLayout const layout)
+{
+   switch (layout) {
+   case VK_IMAGE_LAYOUT_GENERAL:
+   case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+   case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+   case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:
+   case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
+   case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+   case VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL:
+      return true;
+   default:
+      return false;
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -687,11 +741,32 @@ terakan_CmdPipelineBarrier2(VkCommandBuffer const commandBuffer,
       /* Evergreen TXF_MS uses FMASK to map sample indices, so it has to hold the identity
        * mapping before the first color use. See terakan_barrier_initialize_color_metadata().
        */
+      struct terakan_image const * const image = terakan_image_from_handle(barrier->image);
       if (barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
           (barrier->subresourceRange.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0) {
          terakan_barrier_initialize_color_metadata(
-            command_writer, terakan_image_from_handle(barrier->image),
-            barrier->subresourceRange.baseArrayLayer, barrier->subresourceRange.layerCount);
+            command_writer, image, barrier->subresourceRange.baseArrayLayer,
+            barrier->subresourceRange.layerCount);
+      }
+      if ((barrier->subresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
+          barrier->subresourceRange.baseMipLevel == 0 &&
+          terakan_image_surface_has_htile(&image->surface)) {
+         if (barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            terakan_barrier_initialize_depth_metadata(command_writer, image);
+         } else if (terakan_layout_may_have_compressed_depth(barrier->oldLayout) &&
+                    terakan_layout_needs_decompressed_depth(barrier->newLayout) &&
+                    (barrier->oldLayout != barrier->newLayout ||
+                     ((barrier->srcAccessMask &
+                       (VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                        VK_ACCESS_2_MEMORY_WRITE_BIT)) != 0 &&
+                      (barrier->dstAccessMask &
+                       (VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                        VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_2_MEMORY_READ_BIT)) != 0))) {
+            terakan_meta_decompress_depth_in_place(
+               command_writer, image, barrier->subresourceRange.baseArrayLayer,
+               barrier->subresourceRange.layerCount);
+         }
       }
    }
 }

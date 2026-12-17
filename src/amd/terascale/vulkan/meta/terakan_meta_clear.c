@@ -884,6 +884,113 @@ terakan_CmdClearDepthStencilImage(
 
 }
 
+void
+terakan_meta_decompress_depth_in_place(struct terakan_gfx_command_writer * const command_writer,
+                                       struct terakan_image const * const image,
+                                       uint32_t const base_array_layer,
+                                       uint32_t const requested_layer_count)
+{
+   if (image == NULL || image->bo == NULL || !terakan_image_surface_has_htile(&image->surface)) {
+      return;
+   }
+
+   VkImageAspectFlags const aspect_mask =
+      terakan_format_aspect_map_aspect_masks[image->format_info.aspect_map];
+   if ((aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0) {
+      return;
+   }
+   bool const has_stencil = (aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+
+   enum terascale_r8xx_depth_format depth_format = TERASCALE_R8XX_DEPTH_FORMAT_INVALID;
+   switch (image->format_info.aspect_formats[0].format) {
+   case TERASCALE_FORMAT_INDEX_16:
+      depth_format = TERASCALE_R8XX_DEPTH_FORMAT_16;
+      break;
+   case TERASCALE_FORMAT_INDEX_8_24:
+      depth_format = TERASCALE_R8XX_DEPTH_FORMAT_24;
+      break;
+   case TERASCALE_FORMAT_INDEX_32_FLOAT:
+   case TERASCALE_FORMAT_INDEX_X24_8_32_FLOAT:
+      depth_format = TERASCALE_R8XX_DEPTH_FORMAT_32_FLOAT;
+      break;
+   default:
+      return;
+   }
+
+   uint32_t const max_layers = image->vk.array_layers;
+   if (base_array_layer >= max_layers) {
+      return;
+   }
+   uint32_t const layer_count =
+      requested_layer_count == VK_REMAINING_ARRAY_LAYERS
+         ? (max_layers - base_array_layer)
+         : MIN2(requested_layer_count, max_layers - base_array_layer);
+   if (layer_count == 0) {
+      return;
+   }
+   struct terakan_image_descriptor_subresource_range const subresource_range = {
+      .base_mip_level = 0,
+      .max_level_count = 1,
+      .base_z_or_array_layer = base_array_layer,
+      .max_depth_or_layer_count = layer_count,
+   };
+   struct terakan_depth_stencil_descriptor descriptor;
+   if (unlikely(!terakan_image_create_depth_stencil_descriptor(
+          image, depth_format, has_stencil, &subresource_range, &descriptor))) {
+      return;
+   }
+
+   terakan_barrier_emit_pending_actions(command_writer, TERAKAN_BARRIER_ACTIONS_ALL);
+
+   struct terakan_meta_config_draw_begin_options const meta_begin_options = {
+      .vgt_primitive_type = V_008958_DI_PT_RECTLIST,
+      .cb_and_db_shader_control_mode = TERAKAN_META_CONFIG_DRAW_BEGIN_CB_MODE_DYNAMIC,
+      .rasterization =
+         {
+            .enable = true,
+            .db_explicit = true,
+            .msaa_num_samples_log2 = util_logbase2((uint32_t)image->vk.samples),
+            .msaa_num_anchor_samples_log2 = util_logbase2((uint32_t)image->vk.samples),
+         },
+   };
+   terakan_meta_config_draw_begin(command_writer, &meta_begin_options);
+
+   terakan_hw_config_draw_set_db_render_control(
+      &command_writer->hw_config_draw,
+      S_028000_DEPTH_COMPRESS_DISABLE(1) |
+         (has_stencil ? S_028000_STENCIL_COMPRESS_DISABLE(1) : 0));
+   terakan_hw_config_draw_set_db_render_override(
+      &command_writer->hw_config_draw,
+      TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE | S_02800C_DISABLE_PIXEL_RATE_TILES(1) |
+         S_02800C_DISABLE_VIEWPORT_CLAMP(true));
+
+   terakan_meta_config_draw_set_db_depth_control(command_writer, 0);
+   terakan_meta_config_draw_set_db_shader_control(command_writer,
+                                                  TERAKAN_SHADER_DB_SHADER_CONTROL_IDENTITY);
+   terakan_meta_config_draw_set_cb_color_control_for_mode(command_writer, V_028808_CB_DISABLE);
+   terakan_meta_config_draw_set_sq_pgm_vs(command_writer, TERAKAN_META_SHADER_CLEAR_DEPTH_VS);
+   terakan_meta_config_draw_set_sq_pgm_ps(command_writer, TERAKAN_META_SHADER_DUMMY_OPAQUE_PS);
+   float const depth_clear_constants[TERAKAN_META_CLEAR_DEPTH_CONSTS_COUNT] = {
+      [TERAKAN_META_CLEAR_DEPTH_CONST_CLEAR_VALUE] = 1.0f,
+   };
+   terakan_meta_config_draw_set_kcache_push_constants(
+      command_writer, sizeof(depth_clear_constants), depth_clear_constants, true, false);
+   terakan_meta_config_draw_set_db_depth_stencil_buffer(command_writer, image->bo, &descriptor);
+
+   struct terakan_screen_rect const rect = {
+      .bounds = {{0, 0}, {image->vk.extent.width, image->vk.extent.height}},
+   };
+   terakan_meta_draw_rect(command_writer, rect, layer_count);
+
+   terakan_hw_config_draw_set_db_render_control(&command_writer->hw_config_draw,
+                                                TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_CONTROL);
+   terakan_hw_config_draw_set_db_render_override(&command_writer->hw_config_draw,
+                                                 TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE);
+   command_writer->pending_barrier_actions |=
+      TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_DATA | TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_META |
+      TERAKAN_BARRIER_ACTION_INV_TC;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 terakan_CmdClearAttachments(VkCommandBuffer const commandBuffer, uint32_t const attachmentCount,
                             VkClearAttachment const * const pAttachments, uint32_t const rectCount,

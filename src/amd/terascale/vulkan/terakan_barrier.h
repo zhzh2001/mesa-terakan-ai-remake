@@ -99,6 +99,9 @@ void terakan_barrier_initialize_color_metadata(
    struct terakan_gfx_command_writer * command_writer, struct terakan_image const * image,
    uint32_t base_array_layer, uint32_t layer_count);
 
+void terakan_barrier_initialize_depth_metadata(
+   struct terakan_gfx_command_writer * command_writer, struct terakan_image const * image);
+
 void terakan_barrier_emit_pending_actions(struct terakan_gfx_command_writer * command_writer,
                                           uint32_t allowed_actions);
 

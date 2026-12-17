@@ -157,7 +157,20 @@ terakan_CmdBeginRendering(VkCommandBuffer const commandBuffer,
       struct terakan_depth_stencil_descriptor depth_stencil_attachment_descriptor =
          depth_stencil_attachment_view->depth_stencil;
       if (depth_attachment_view == NULL) {
-         depth_stencil_attachment_descriptor.z_info &= C_028040_FORMAT;
+         depth_stencil_attachment_descriptor.z_info &=
+            C_028040_FORMAT & C_028040_TILE_SURFACE_ENABLE;
+         depth_stencil_attachment_descriptor.htile_data_base = 0;
+         depth_stencil_attachment_descriptor.htile_surface = 0;
+      } else {
+         VkRenderingAttachmentInitialLayoutInfoMESA const * const depth_initial_layout =
+            vk_find_struct_const(pRenderingInfo->pDepthAttachment->pNext,
+                                 RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA);
+         if (depth_initial_layout != NULL &&
+             depth_initial_layout->initialLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            terakan_barrier_initialize_depth_metadata(
+               command_buffer->command_writer.gfx,
+               container_of(depth_attachment_view->vk.image, struct terakan_image, vk));
+         }
       }
       if (stencil_attachment_view == NULL) {
          depth_stencil_attachment_descriptor.stencil_info &= C_028044_FORMAT;

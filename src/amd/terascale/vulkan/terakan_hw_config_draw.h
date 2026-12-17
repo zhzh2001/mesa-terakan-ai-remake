@@ -358,7 +358,7 @@ enum terakan_hw_config_draw_cb_color_control_rop3 : uint8_t {
 #define TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_CONTROL 0
 
 /* VK_EXT_depth_range_unrestricted not enabled */
-#define TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE 0
+#define TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE                                             (S_02800C_FORCE_HIS_ENABLE0(V_02800C_FORCE_DISABLE) |                                               S_02800C_FORCE_HIS_ENABLE1(V_02800C_FORCE_DISABLE))
 
 #define TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE2 0
 

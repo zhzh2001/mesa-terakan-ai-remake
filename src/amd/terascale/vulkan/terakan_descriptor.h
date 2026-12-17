@@ -372,6 +372,8 @@ struct terakan_depth_stencil_descriptor {
    uint32_t stencil_base;
    uint32_t size;
    uint32_t slice;
+   uint32_t htile_data_base;
+   uint32_t htile_surface;
 };
 
 /* If `bo` is NULL, `descriptor` is ignored. */

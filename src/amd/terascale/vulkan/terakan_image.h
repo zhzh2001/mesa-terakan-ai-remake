@@ -141,6 +141,12 @@ struct terakan_image_surface {
       uint32_t slice_tile_max;
    } cmask;
 
+   struct {
+      uint32_t alignment_bytes_shr8;
+      uint32_t offset_in_memory_bytes_shr8;
+      uint32_t size_bytes_shr8;
+   } htile;
+
    /* If the image has a combined depth and stencil format and has DB usage enabled, DB register
     * fields shared between depth and stencil are the same for the two aspects.
     */
@@ -162,6 +168,12 @@ terakan_image_surface_has_color_metadata(struct terakan_image_surface const * co
       assert(surface->cmask.slice_size_bytes_shr8 != 0);
    }
    return has_fmask && has_cmask;
+}
+
+static inline bool
+terakan_image_surface_has_htile(struct terakan_image_surface const * const surface)
+{
+   return surface->htile.size_bytes_shr8 != 0;
 }
 
 /* TODO(Triang3l): Replace in favor of terakan_format_aspect_index, but need to handle errors when

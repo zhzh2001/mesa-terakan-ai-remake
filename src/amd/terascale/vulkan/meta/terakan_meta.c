@@ -386,8 +386,10 @@ terakan_meta_config_draw_begin(
       terakan_app_config_draw_set_pending(&command_writer->app_config_draw,
                                           TERAKAN_APP_CONFIG_DRAW_ENTRY_DB_RENDER_OVERRIDE);
       /* Not using viewports, including Z clamping, in meta draws. */
-      terakan_hw_config_draw_set_db_render_override(&command_writer->hw_config_draw,
-                                                    S_02800C_DISABLE_VIEWPORT_CLAMP(true));
+      terakan_hw_config_draw_set_db_render_override(
+         &command_writer->hw_config_draw,
+         TERAKAN_HW_CONFIG_DRAW_DEFAULT_DB_RENDER_OVERRIDE |
+            S_02800C_DISABLE_VIEWPORT_CLAMP(true));
 
       terakan_app_config_draw_set_pending(&command_writer->app_config_draw,
                                           TERAKAN_APP_CONFIG_DRAW_ENTRY_DB_RENDER_OVERRIDE2);

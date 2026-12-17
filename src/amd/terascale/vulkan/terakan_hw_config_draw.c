@@ -188,13 +188,20 @@ terakan_hw_config_draw_set_db_depth_stencil_buffer(
    /* `DB_Z_INFO` contains fields used not only by the depth aspect, but by the stencil aspect too.
     */
    uint32_t z_info = descriptor->z_info;
+   uint32_t htile_data_base = descriptor->htile_data_base;
+   uint32_t htile_surface = descriptor->htile_surface;
    if (!new_depth_bound) {
-      z_info &= C_028040_FORMAT & C_028040_ZRANGE_PRECISION & C_028040_TILE_SPLIT;
+      z_info &= C_028040_FORMAT & C_028040_ZRANGE_PRECISION & C_028040_TILE_SPLIT &
+                C_028040_TILE_SURFACE_ENABLE;
+      htile_data_base = 0;
+      htile_surface = 0;
    }
 
    if (old_depth_bound == new_depth_bound && old_stencil_bound == new_stencil_bound &&
        config->db_depth_stencil_buffer_.bo == bo &&
        config->db_depth_stencil_buffer_.descriptor.z_info == z_info &&
+       config->db_depth_stencil_buffer_.descriptor.htile_data_base == htile_data_base &&
+       config->db_depth_stencil_buffer_.descriptor.htile_surface == htile_surface &&
        /* `view` carries DB_DEPTH_VIEW's SLICE_START/SLICE_MAX, which is the only thing that selects
         * the array layer being rendered to: the base addresses deliberately point at the surface
         * rather than the slice, because DB indexes slices from the base itself. Leaving it out of
@@ -234,6 +241,8 @@ terakan_hw_config_draw_set_db_depth_stencil_buffer(
    config->db_depth_stencil_buffer_.descriptor.stencil_base = descriptor->stencil_base;
    config->db_depth_stencil_buffer_.descriptor.size = descriptor->size;
    config->db_depth_stencil_buffer_.descriptor.slice = descriptor->slice;
+   config->db_depth_stencil_buffer_.descriptor.htile_data_base = htile_data_base;
+   config->db_depth_stencil_buffer_.descriptor.htile_surface = htile_surface;
    BITSET_SET(config->entries_modified_, TERAKAN_HW_CONFIG_DRAW_ENTRY_DB_DEPTH_STENCIL_BUFFER);
 }
 
@@ -1834,7 +1843,7 @@ terakan_hw_config_draw_emit_db_depth_stencil_buffer(
    if (!depth_bound && !stencil_bound) {
       /* Neither is bound. */
       packet = terakan_gfx_command_writer_emit(
-         command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 2 + 2);
+         command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 2 + 2 + 2 + 1);
       if (unlikely(packet == NULL)) {
          return;
       }
@@ -1842,6 +1851,9 @@ terakan_hw_config_draw_emit_db_depth_stencil_buffer(
       *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028040_DB_Z_INFO);
       *packet++ = S_028040_FORMAT(V_028040_Z_INVALID);
       *packet++ = S_028044_FORMAT(V_028044_STENCIL_INVALID);
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028ABC_DB_HTILE_SURFACE);
+      *packet++ = 0;
       terakan_gfx_command_writer_emit_done(command_writer, packet);
       return;
    }
@@ -1891,7 +1903,7 @@ terakan_hw_config_draw_emit_db_depth_stencil_buffer(
             bo_reference);
       }
       terakan_gfx_command_writer_emit_done(command_writer, packet);
-      return;
+      goto emit_htile;
    }
 
    /* Either a depth buffer or a stencil buffer is bound. */
@@ -1932,6 +1944,35 @@ terakan_hw_config_draw_emit_db_depth_stencil_buffer(
    *packet++ = descriptor->size;
    *packet++ = descriptor->slice;
    terakan_gfx_command_writer_emit_done(command_writer, packet);
+
+emit_htile:
+   if (depth_bound && descriptor->htile_surface != 0) {
+      packet = terakan_gfx_command_writer_emit_with_bo(
+         command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 3 + 3 + 3, 1, 1, 0);
+      if (unlikely(packet == NULL)) {
+         return;
+      }
+      uint32_t const htile_bo_ref = terakan_bo_reference_writer_add_reference(
+         &command_writer->base.bo_reference_writer, bo, true, true,
+         TERAKAN_BO_PRIORITY_SEPARATE_META);
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_02802C_DB_DEPTH_CLEAR);
+      *packet++ = 0x3F800000u; /* 1.0f */
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028ABC_DB_HTILE_SURFACE);
+      *packet++ = descriptor->htile_surface;
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028014_DB_HTILE_DATA_BASE);
+      uint32_t const * const htile_base_ptr = packet;
+      *packet++ = descriptor->htile_data_base;
+      terakan_gfx_command_writer_add_relocation(command_writer, &packet, htile_base_ptr,
+                                                *htile_base_ptr,
+                                                TERASCALE_WDDM_PATCH_IDS_DB_HTILE_DATA_BASE,
+                                                htile_bo_ref);
+      terakan_gfx_command_writer_emit_done(command_writer, packet);
+   } else {
+      terakan_hw_config_draw_emit_context_register(command_writer, R_028ABC_DB_HTILE_SURFACE, 0);
+   }
 }
 
 static void
