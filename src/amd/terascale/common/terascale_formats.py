@@ -617,7 +617,11 @@ def get_format_info(pipe_format, is_r8xx):
                             info.supports_cb_color = False
 
         if pipe_format.colorspace == u_format_parse.SRGB:
-            if info.format != '8_8_8_8' or info.number_type != 'UNORM':
+            if is_r8xx and pipe_format.name == 'PIPE_FORMAT_R8_SRGB':
+                # Like r600's FMT_8, SQ texture fetch supports FORCE_DEGAMMA.
+                # Don't expose this sampled view as a vertex or buffer format.
+                info.supports_sq_vertex_fetch = False
+            elif info.format != '8_8_8_8' or info.number_type != 'UNORM':
                 return None
             info.number_type = 'SRGB'
 
