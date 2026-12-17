@@ -83,9 +83,11 @@ struct terakan_descriptor_set_layout_shader {
    uint32_t immutable_samplers_unnormalized_coordinates;
 
    uint16_t first_resource_range;
+   uint16_t first_uniform_buffer_range;
    uint16_t first_sampler_range;
    uint16_t first_uav_range;
    uint8_t resource_range_count;
+   uint8_t uniform_buffer_range_count;
    uint8_t sampler_range_count;
    uint8_t uav_range_count;
 

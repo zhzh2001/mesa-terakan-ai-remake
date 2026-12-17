@@ -142,7 +142,8 @@ terakan_CreateDescriptorSetLayout(VkDevice const deviceHandle,
    size_t binding_count = 0;
    uint8_t immutable_sampler_count = 0;
    uint16_t shader_range_count = 0;
-   VkShaderStageFlags stages_with_resources = 0, stages_with_samplers = 0, stages_with_uavs = 0;
+   VkShaderStageFlags stages_with_resources = 0, stages_with_uniform_buffers = 0,
+                      stages_with_samplers = 0, stages_with_uavs = 0;
    for (uint32_t create_info_binding_index = 0;
         create_info_binding_index < non_empty_create_info_binding_count;
         ++create_info_binding_index) {
@@ -168,6 +169,11 @@ terakan_CreateDescriptorSetLayout(VkDevice const deviceHandle,
       if (terakan_descriptor_type_has_resource(binding_type)) {
          ++binding_shader_range_count;
          stages_with_resources |= binding_stages;
+         if (binding_type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+             binding_type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+            ++binding_shader_range_count;
+            stages_with_uniform_buffers |= binding_stages;
+         }
          VkShaderStageFlags const binding_uav_stages = binding_stages & uav_supported_stage_mask;
          if (binding_uav_stages && terakan_descriptor_type_has_uav(binding_type)) {
             ++binding_shader_range_count;
@@ -387,6 +393,50 @@ terakan_CreateDescriptorSetLayout(VkDevice const deviceHandle,
 
       layout_shader->resource_count = stage_resource_count;
       layout_shader->uniform_buffer_count = stage_uniform_buffer_count;
+   }
+
+   /* Uniform buffer ranges (for kcache binding, reading from set resources). */
+   remaining_stages = (unsigned)stages_with_uniform_buffers;
+   while (remaining_stages) {
+      int const stage_index = u_bit_scan(&remaining_stages);
+
+      struct terakan_descriptor_set_layout_shader * const layout_shader =
+         &layout->shaders[stage_index];
+      layout_shader->first_uniform_buffer_range = next_shader_range_index;
+
+      uint8_t const stage_flag = (uint8_t)1 << stage_index;
+
+      for (uint32_t create_info_binding_index = 0;
+           create_info_binding_index < non_empty_create_info_binding_count;
+           ++create_info_binding_index) {
+         struct terakan_descriptor_set_layout_binding * const binding =
+            &layout->bindings[sorted_create_info_bindings[create_info_binding_index].binding];
+
+         if (!(binding->stage_flags & stage_flag) ||
+             (binding->descriptor_type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
+              binding->descriptor_type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)) {
+            continue;
+         }
+
+         assert(next_shader_range_index < shader_range_count);
+         struct terakan_descriptor_set_layout_shader_range * const shader_range =
+            &layout->shader_ranges[next_shader_range_index];
+         shader_range->first_set_descriptor = binding->first_set_resource;
+         shader_range->first_dynamic_offset =
+            binding->descriptor_type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+               ? binding->first_immutable_sampler_or_dynamic_offset
+               : UINT16_MAX;
+         shader_range->first_shader_descriptor = binding->first_shader_uniform_buffers[stage_index];
+         shader_range->descriptor_count = binding->descriptor_count;
+         if (next_shader_range_index == layout_shader->first_uniform_buffer_range ||
+             !terakan_descriptor_set_layout_shader_range_try_extend(
+                &layout->shader_ranges[next_shader_range_index - 1], shader_range)) {
+            ++next_shader_range_index;
+         }
+      }
+
+      layout_shader->uniform_buffer_range_count =
+         next_shader_range_index - layout_shader->first_uniform_buffer_range;
    }
 
    /* Sampler ranges. */

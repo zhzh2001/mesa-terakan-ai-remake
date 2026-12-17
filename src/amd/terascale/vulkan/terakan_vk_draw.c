@@ -92,11 +92,16 @@ terakan_vk_draw_set_vertex_instance_offsets(struct terakan_gfx_command_writer * 
     * The SFN backend reads these from the push constants kcache buffer (index 15).
     */
    struct terakan_push_constants_state * const pc = &command_writer->push_constants_state;
-   pc->driver_constants.base_vertex = vertex_offset;
-   pc->driver_constants.base_instance = instance_offset;
-   pc->driver_constants_modified |=
-      BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_BASE_VERTEX) |
-      BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_BASE_INSTANCE);
+   if (pc->driver_constants.base_vertex != vertex_offset) {
+      pc->driver_constants.base_vertex = vertex_offset;
+      pc->driver_constants_modified |=
+         BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_BASE_VERTEX);
+   }
+   if (pc->driver_constants.base_instance != instance_offset) {
+      pc->driver_constants.base_instance = instance_offset;
+      pc->driver_constants_modified |=
+         BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_BASE_INSTANCE);
+   }
 
 }
 

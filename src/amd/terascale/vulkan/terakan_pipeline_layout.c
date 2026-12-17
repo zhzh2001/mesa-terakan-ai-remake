@@ -232,6 +232,90 @@ terakan_CmdBindDescriptorSets(VkCommandBuffer const commandBuffer,
             }
          }
 
+         /* Uniform buffers (kcache). */
+
+         uint8_t const shader_uniform_buffer_set_base =
+            layout_set->first_shader_uniform_buffers[shader_stage];
+         struct terakan_descriptor_set_layout_shader_range const * const uniform_buffer_ranges =
+            set_layout->shader_ranges + set_layout_shader->first_uniform_buffer_range;
+         for (uint8_t range_index = 0; range_index < set_layout_shader->uniform_buffer_range_count;
+              ++range_index) {
+            struct terakan_descriptor_set_layout_shader_range const * const range =
+               &uniform_buffer_ranges[range_index];
+            uint8_t const range_shader_base =
+               shader_uniform_buffer_set_base + range->first_shader_descriptor;
+            if (unlikely(range_shader_base >= TERAKAN_KCACHE_MAX_UNIFORM_BUFFERS)) {
+               continue;
+            }
+            uint8_t const kcache_count =
+               MIN2(range->descriptor_count,
+                    (uint8_t)(TERAKAN_KCACHE_MAX_UNIFORM_BUFFERS - range_shader_base));
+            struct terakan_descriptor_set_resource const * const range_set_resources =
+               set_resources + range->first_set_descriptor;
+            if (range->first_dynamic_offset != UINT16_MAX) {
+               uint32_t const * const range_dynamic_offsets =
+                  set_dynamic_offsets + range->first_dynamic_offset;
+               for (uint8_t ubo_index = 0; ubo_index < kcache_count; ++ubo_index) {
+                  struct terakan_descriptor_set_resource const * const set_resource =
+                     &range_set_resources[ubo_index];
+                  if (set_resource->bo != NULL &&
+                      G_03001C_TYPE(set_resource->resource.resource[7]) ==
+                         V_03001C_SQ_TEX_VTX_VALID_BUFFER) {
+                     uint32_t const dynamic_offset = range_dynamic_offsets[ubo_index];
+                     uint64_t const resource_address =
+                        (set_resource->resource.resource[0] |
+                         ((uint64_t)G_030008_BASE_ADDRESS_HI(set_resource->resource.resource[2])
+                          << 32)) +
+                        dynamic_offset;
+                     uint64_t const existing_size_bytes =
+                        (uint64_t)set_resource->resource.resource[1] + 1;
+                     uint64_t const remaining_after_offset =
+                        dynamic_offset < set_resource->dynamic_offset_remaining_bytes
+                           ? (uint64_t)set_resource->dynamic_offset_remaining_bytes - dynamic_offset
+                           : 0;
+                     uint64_t const size_bytes =
+                        MIN2(existing_size_bytes, remaining_after_offset);
+                     uint32_t const size_lines = (uint32_t)MIN2(
+                        DIV_ROUND_UP(size_bytes, TERAKAN_KCACHE_HW_LINE_BYTES),
+                        (uint64_t)TERAKAN_KCACHE_HW_MAX_LINES_IN_BUFFER);
+                     uint32_t const va_lines =
+                        (uint32_t)(resource_address >> TERAKAN_KCACHE_HW_LINE_BYTES_LOG2);
+                     sqk_set_functions->kcache(&command_writer->hw_config_sqk,
+                                               range_shader_base + ubo_index, size_lines,
+                                               set_resource->bo, va_lines);
+                  } else {
+                     sqk_set_functions->kcache(&command_writer->hw_config_sqk,
+                                               range_shader_base + ubo_index, 0, NULL, 0);
+                  }
+               }
+            } else {
+               for (uint8_t ubo_index = 0; ubo_index < kcache_count; ++ubo_index) {
+                  struct terakan_descriptor_set_resource const * const set_resource =
+                     &range_set_resources[ubo_index];
+                  if (set_resource->bo != NULL &&
+                      G_03001C_TYPE(set_resource->resource.resource[7]) ==
+                         V_03001C_SQ_TEX_VTX_VALID_BUFFER) {
+                     uint64_t const resource_address =
+                        set_resource->resource.resource[0] |
+                        ((uint64_t)G_030008_BASE_ADDRESS_HI(set_resource->resource.resource[2])
+                         << 32);
+                     uint64_t const size_bytes = (uint64_t)set_resource->resource.resource[1] + 1;
+                     uint32_t const size_lines = (uint32_t)MIN2(
+                        DIV_ROUND_UP(size_bytes, TERAKAN_KCACHE_HW_LINE_BYTES),
+                        (uint64_t)TERAKAN_KCACHE_HW_MAX_LINES_IN_BUFFER);
+                     uint32_t const va_lines =
+                        (uint32_t)(resource_address >> TERAKAN_KCACHE_HW_LINE_BYTES_LOG2);
+                     sqk_set_functions->kcache(&command_writer->hw_config_sqk,
+                                               range_shader_base + ubo_index, size_lines,
+                                               set_resource->bo, va_lines);
+                  } else {
+                     sqk_set_functions->kcache(&command_writer->hw_config_sqk,
+                                               range_shader_base + ubo_index, 0, NULL, 0);
+                  }
+               }
+            }
+         }
+
          /* Samplers. */
 
          uint8_t const shader_sampler_set_base = layout_set->first_shader_samplers[shader_stage];

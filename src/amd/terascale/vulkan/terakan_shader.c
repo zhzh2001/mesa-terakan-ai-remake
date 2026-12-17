@@ -260,9 +260,33 @@ terakan_nir_should_vectorize_load_store(unsigned const align_mul, unsigned const
                                         int64_t hole_size, nir_intrinsic_instr * const low,
                                         UNUSED nir_intrinsic_instr * const high, void * const data)
 {
-   /* TODO(Triang3l): Don't vectorize kcache loads, and also don't combine kcache and resource loads
-    * (such as when the constant address of `high` is above the maximum kcache buffer size).
+   /* Hardware buffer resource fetches only support 8, 16, and 32-bit elements. */
+   if (bit_size > 32) {
+      return false;
+   }
+
+   /* Don't vectorize constant-offset 32-bit UBO/push-constant loads that will be lowered to
+    * hardware kcache operands, and don't combine kcache-eligible loads with out-of-range loads.
     */
+   if ((low->intrinsic == nir_intrinsic_load_ubo ||
+        low->intrinsic == nir_intrinsic_load_push_constant) &&
+       (low->def.bit_size == 32 || high->def.bit_size == 32)) {
+      unsigned const offset_src = low->intrinsic == nir_intrinsic_load_ubo ? 1 : 0;
+      if (nir_src_is_const(low->src[offset_src]) || nir_src_is_const(high->src[offset_src])) {
+         uint64_t const base_extra =
+            low->intrinsic == nir_intrinsic_load_push_constant
+               ? (uint64_t)TERAKAN_PUSH_CONSTANTS_APP_BASE_BYTES + nir_intrinsic_base(low)
+               : 0;
+         if ((nir_src_is_const(low->src[offset_src]) &&
+              base_extra + nir_src_as_uint(low->src[offset_src]) + 4 <=
+                 TERAKAN_KCACHE_HW_MAX_BUFFER_SIZE_BYTES) ||
+             (nir_src_is_const(high->src[offset_src]) &&
+              base_extra + nir_src_as_uint(high->src[offset_src]) + 4 <=
+                 TERAKAN_KCACHE_HW_MAX_BUFFER_SIZE_BYTES)) {
+            return false;
+         }
+      }
+   }
 
    if (low->intrinsic == nir_intrinsic_store_ssbo) {
       /* Storage buffer UAVs always use TERASCALE_FORMAT_INDEX_32 or STORE_BYTE / STORE_SHORT. */

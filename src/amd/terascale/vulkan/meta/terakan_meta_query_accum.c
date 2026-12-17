@@ -952,6 +952,13 @@ terakan_meta_query_accum(
    struct terakan_bo const * const dst_uav_bo, uint64_t const dst_uav_va,
    unsigned const dst_uav_dwords)
 {
+   struct terakan_hw_config_sqk_kcache_buffer const saved_ib_end =
+      command_writer->hw_config_sqk.stages_[MESA_SHADER_VERTEX]
+         .kcache[TERAKAN_META_QUERY_ACCUM_KCACHE_BUFFER_IB_END];
+   struct terakan_hw_config_sqk_kcache_buffer const saved_ib_begin =
+      command_writer->hw_config_sqk.stages_[MESA_SHADER_VERTEX]
+         .kcache[TERAKAN_META_QUERY_ACCUM_KCACHE_BUFFER_IB_BEGIN];
+
    terakan_hw_config_sqk_set_kcache_vs(&command_writer->hw_config_sqk,
                                        TERAKAN_META_QUERY_ACCUM_KCACHE_BUFFER_IB_END, 1,
                                        ib_end_sample->bo, ib_end_sample->va_kcache_lines);
@@ -979,4 +986,13 @@ terakan_meta_query_accum(
       command_writer, dst_uav_base_granularity_offset_bytes / sizeof(uint32_t));
 
    terakan_meta_draw_auto(command_writer, 1, 1);
+
+   terakan_hw_config_sqk_set_kcache_vs(&command_writer->hw_config_sqk,
+                                       TERAKAN_META_QUERY_ACCUM_KCACHE_BUFFER_IB_END,
+                                       saved_ib_end.size_lines, saved_ib_end.bo,
+                                       saved_ib_end.va_lines);
+   terakan_hw_config_sqk_set_kcache_vs(&command_writer->hw_config_sqk,
+                                       TERAKAN_META_QUERY_ACCUM_KCACHE_BUFFER_IB_BEGIN,
+                                       saved_ib_begin.size_lines, saved_ib_begin.bo,
+                                       saved_ib_begin.va_lines);
 }

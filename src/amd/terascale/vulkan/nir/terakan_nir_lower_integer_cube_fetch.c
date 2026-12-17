@@ -40,11 +40,14 @@ static nir_def *
 terakan_nir_load_texture_slot_mask(nir_builder * const b, size_t const field_offset_bytes,
                                    unsigned const component)
 {
-   return terakan_nir_load_raw_resource_buffer(
-      b, 1, 32, ACCESS_CAN_REORDER, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS, nir_imm_int(b, 0),
-      (unsigned)(field_offset_bytes +
-                 sizeof(uint32_t) * (4u * (unsigned)b->shader->info.stage + component)),
-      nir_imm_int(b, 0));
+   uint32_t const byte_offset =
+      (uint32_t)(field_offset_bytes +
+                 sizeof(uint32_t) * (4u * (unsigned)b->shader->info.stage + component));
+   return nir_load_kcache_r600(b, 1, 32, nir_imm_zero(b, 1, 32),
+                               .access = ACCESS_CAN_REORDER,
+                               .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS,
+                               .base = byte_offset >> 4,
+                               .component = (byte_offset >> 2) & 3);
 }
 
 static bool
@@ -85,7 +88,7 @@ terakan_nir_lower_integer_cube_fetch_instr(nir_builder * const b, nir_instr * co
    struct terakan_nir_lower_integer_cube_fetch_state * const state = data;
 
    b->cursor = nir_before_instr(instr);
-   BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
+   state->sqk_usage->kcache |= BITFIELD_BIT(TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS);
 
    int const texture_offset_src_index = nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
    nir_def * texture_slot = nir_imm_int(b, tex->texture_index);
@@ -97,11 +100,14 @@ terakan_nir_lower_integer_cube_fetch_instr(nir_builder * const b, nir_instr * co
    if (convert_scaled_integer) {
       *state->driver_push_constants_used |=
          BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_TEXTURE_SCALED_INTEGER);
-      nir_def * const mask = terakan_nir_load_raw_resource_buffer(
-         b, 1, 32, ACCESS_CAN_REORDER, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS, nir_imm_int(b, 0),
-         (unsigned)(offsetof(struct terakan_push_constants_driver, texture_scaled_integer) +
-                    sizeof(uint32_t) * (unsigned)b->shader->info.stage),
-         nir_imm_int(b, 0));
+      uint32_t const mask_offset =
+         (uint32_t)(offsetof(struct terakan_push_constants_driver, texture_scaled_integer) +
+                    sizeof(uint32_t) * (unsigned)b->shader->info.stage);
+      nir_def * const mask = nir_load_kcache_r600(b, 1, 32, nir_imm_zero(b, 1, 32),
+                                                  .access = ACCESS_CAN_REORDER,
+                                                  .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS,
+                                                  .base = mask_offset >> 4,
+                                                  .component = (mask_offset >> 2) & 3);
       is_scaled = nir_i2b(b, nir_iand_imm(b, nir_ushr(b, mask, texture_slot), 1));
       /* Whichever way the descriptor went, the bits the hardware returns are what they are; only
        * how they are read differs. Declaring the fetch as float makes the conversion expressible,

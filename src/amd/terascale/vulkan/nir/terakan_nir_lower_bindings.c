@@ -729,15 +729,30 @@ terakan_nir_buffer_uav_coord(nir_builder * const b, nir_def * coord,
 
    *state->driver_push_constants_used |=
       BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_BUFFER_UAV_BASE_GRANULARITY_OFFSET);
-   /* TODO(Triang3l): If the array index is constant, load via kcache rather than vertex fetch. */
-   BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
-   nir_def * const base_granularity_offset = nir_load_buffer_resource_r600(
-      b, 1, 32, nir_imm_zero(b, 1, 32), nir_ishl_imm(b, uav_array_index, 2),
-      .access = ACCESS_CAN_REORDER | (include_helpers ? ACCESS_INCLUDE_HELPERS : 0),
-      .id_base = TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS,
-      .base = offsetof(struct terakan_push_constants_driver, buffer_uav_base_granularity_offset) +
-              sizeof(uint32_t) * uav_index_zero_based,
-      .format = PIPE_FORMAT_R32_UINT);
+   nir_def * base_granularity_offset;
+   if (nir_src_is_const(nir_src_for_ssa(uav_array_index))) {
+      uint32_t const byte_offset =
+         (uint32_t)(offsetof(struct terakan_push_constants_driver,
+                             buffer_uav_base_granularity_offset) +
+                    sizeof(uint32_t) *
+                       (uav_index_zero_based + nir_src_as_uint(nir_src_for_ssa(uav_array_index))));
+      state->sqk_usage->kcache |= BITFIELD_BIT(TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS);
+      base_granularity_offset = nir_load_kcache_r600(
+         b, 1, 32, nir_imm_zero(b, 1, 32),
+         .access = ACCESS_CAN_REORDER,
+         .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS,
+         .base = byte_offset >> 4,
+         .component = (byte_offset >> 2) & 3);
+   } else {
+      BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
+      base_granularity_offset = nir_load_buffer_resource_r600(
+         b, 1, 32, nir_imm_zero(b, 1, 32), nir_ishl_imm(b, uav_array_index, 2),
+         .access = ACCESS_CAN_REORDER | (include_helpers ? ACCESS_INCLUDE_HELPERS : 0),
+         .id_base = TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS,
+         .base = offsetof(struct terakan_push_constants_driver, buffer_uav_base_granularity_offset) +
+                 sizeof(uint32_t) * uav_index_zero_based,
+         .format = PIPE_FORMAT_R32_UINT);
+   }
    return nir_iadd_nuw(b, coord, base_granularity_offset);
 }
 
@@ -842,6 +857,49 @@ terakan_nir_lower_bindings_instr_tex(nir_builder * const b, nir_tex_instr * cons
    return shader_nir_progress;
 }
 
+static nir_def *
+terakan_nir_load_kcache_32(nir_builder * const b, unsigned const num_components,
+                           unsigned const access, unsigned const kcache_id_base,
+                           nir_def * const kcache_index_offset, uint32_t const byte_offset)
+{
+   assert(num_components >= 1 && num_components <= 4);
+   assert((byte_offset & 3) == 0);
+   assert((uint64_t)byte_offset + (uint64_t)num_components * 4 <=
+          TERAKAN_KCACHE_HW_MAX_BUFFER_SIZE_BYTES);
+
+   uint32_t const first_dword = byte_offset >> 2;
+   uint32_t const first_vec4 = first_dword >> 2;
+   unsigned const first_comp = first_dword & 3;
+   if (first_comp + num_components <= 4) {
+      return nir_load_kcache_r600(b, num_components, 32, kcache_index_offset,
+                                  .access = access,
+                                  .id_base = kcache_id_base,
+                                  .base = first_vec4,
+                                  .component = first_comp);
+   }
+
+   unsigned const count0 = 4 - first_comp;
+   unsigned const count1 = num_components - count0;
+   nir_def * const load0 = nir_load_kcache_r600(b, count0, 32, kcache_index_offset,
+                                                .access = access,
+                                                .id_base = kcache_id_base,
+                                                .base = first_vec4,
+                                                .component = first_comp);
+   nir_def * const load1 = nir_load_kcache_r600(b, count1, 32, kcache_index_offset,
+                                                .access = access,
+                                                .id_base = kcache_id_base,
+                                                .base = first_vec4 + 1,
+                                                .component = 0);
+   nir_def * comps[4];
+   for (unsigned i = 0; i < count0; ++i) {
+      comps[i] = nir_channel(b, load0, i);
+   }
+   for (unsigned i = 0; i < count1; ++i) {
+      comps[count0 + i] = nir_channel(b, load1, i);
+   }
+   return nir_vec(b, comps, num_components);
+}
+
 static void
 terakan_nir_lower_bindings_instr_load_ubo(nir_builder * const b, nir_intrinsic_instr * const intrin,
                                           struct terakan_nir_lower_bindings_state * const state)
@@ -856,13 +914,38 @@ terakan_nir_lower_bindings_instr_load_ubo(nir_builder * const b, nir_intrinsic_i
       terakan_nir_lower_bindings_instr_to_null(&intrin->instr);
       return;
    }
-   if (binding.array_index == NULL) {
-      binding.array_index = nir_imm_zero(b, 1, 32);
-   }
 
    gl_shader_stage const stage = b->shader->info.stage;
 
-   /* TODO(Triang3l): Load from the constant cache. */
+   uint8_t const kcache_index_base = binding.set->first_shader_uniform_buffers[stage] +
+                                     binding.set_binding->first_shader_uniform_buffers[stage];
+   bool const is_const_array_index =
+      binding.array_index == NULL || nir_src_is_const(nir_src_for_ssa(binding.array_index));
+   if (is_const_array_index && intrin->def.bit_size == 32 && intrin->num_components <= 4 &&
+       nir_src_is_const(intrin->src[1])) {
+      unsigned const kcache_index =
+         kcache_index_base +
+         (binding.array_index != NULL ? nir_src_as_uint(nir_src_for_ssa(binding.array_index)) : 0);
+      uint64_t const byte_offset = nir_src_as_uint(intrin->src[1]);
+      if (kcache_index < TERAKAN_KCACHE_MAX_UNIFORM_BUFFERS &&
+          (byte_offset & 3) == 0 &&
+          byte_offset + (uint64_t)intrin->num_components * 4 <=
+             TERAKAN_KCACHE_HW_MAX_BUFFER_SIZE_BYTES) {
+         state->sqk_usage->kcache |= BITFIELD_BIT(kcache_index);
+         nir_def_rewrite_uses(
+            &intrin->def,
+            terakan_nir_load_kcache_32(b, intrin->num_components,
+                                       nir_intrinsic_access(intrin) | ACCESS_CAN_REORDER,
+                                       kcache_index, nir_imm_zero(b, 1, 32),
+                                       (uint32_t)byte_offset));
+         nir_instr_remove(&intrin->instr);
+         return;
+      }
+   }
+
+   if (binding.array_index == NULL) {
+      binding.array_index = nir_imm_zero(b, 1, 32);
+   }
 
    uint8_t const resource_index_base = binding.set->first_shader_resources[stage] +
                                        binding.set_binding->first_shader_resources[stage];
@@ -886,11 +969,25 @@ terakan_nir_lower_bindings_instr_load_push_constant(
 
    b->cursor = nir_before_instr(&intrin->instr);
 
-   /* Push constants don't have access robustness, simply add the base without an integer overflow
+   /* Push constants do not have access robustness, simply add the base without an integer overflow
     * check.
     */
-
-   /* TODO(Triang3l): Load from the constant cache. */
+   if (intrin->def.bit_size == 32 &&
+       intrin->num_components <= 4 && nir_src_is_const(intrin->src[0])) {
+      uint64_t const byte_offset = (uint64_t)TERAKAN_PUSH_CONSTANTS_APP_BASE_BYTES +
+                                   nir_intrinsic_base(intrin) + nir_src_as_uint(intrin->src[0]);
+      if ((byte_offset & 3) == 0 && byte_offset + (uint64_t)intrin->num_components * 4 <=
+                                       TERAKAN_KCACHE_HW_MAX_BUFFER_SIZE_BYTES) {
+         state->sqk_usage->kcache |= BITFIELD_BIT(TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS);
+         nir_def_rewrite_uses(
+            &intrin->def,
+            terakan_nir_load_kcache_32(b, intrin->num_components, ACCESS_CAN_REORDER,
+                                       TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS,
+                                       nir_imm_zero(b, 1, 32), (uint32_t)byte_offset));
+         nir_instr_remove(&intrin->instr);
+         return;
+      }
+   }
 
    BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
    nir_def_rewrite_uses(
@@ -1606,7 +1703,6 @@ terakan_nir_lower_bindings(nir_shader * const shader,
    /* Apply the pipeline layout and perform various lowerings based on it. */
 
    assert(uav_base <= TERAKAN_COLOR_HW_RTV_AND_UAV_COUNT);
-
    struct terakan_nir_lower_bindings_state state = {
       .layout = layout,
       .sqk_usage = sqk_usage_accum,

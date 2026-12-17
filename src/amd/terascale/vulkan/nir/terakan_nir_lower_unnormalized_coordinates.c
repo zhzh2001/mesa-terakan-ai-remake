@@ -109,12 +109,16 @@ terakan_nir_lower_unnormalized_coordinates_instr(
 
    *state->driver_push_constants_used |=
       BITFIELD_BIT(TERAKAN_PUSH_CONSTANTS_DRIVER_INDEX_SAMPLER_UNNORMALIZED);
-   BITSET_SET(state->sqk_usage->resources, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS);
-   nir_def * const mask = terakan_nir_load_raw_resource_buffer(
-      b, 1, 32, ACCESS_CAN_REORDER, TERAKAN_RESOURCE_RANGE_PUSH_CONSTANTS, nir_imm_int(b, 0),
-      (unsigned)(offsetof(struct terakan_push_constants_driver, sampler_unnormalized) +
-                 sizeof(uint32_t) * (unsigned)b->shader->info.stage),
-      nir_imm_int(b, 0));
+   uint32_t const mask_offset =
+      (uint32_t)(offsetof(struct terakan_push_constants_driver, sampler_unnormalized) +
+                 sizeof(uint32_t) * (unsigned)b->shader->info.stage);
+   state->sqk_usage->kcache |= BITFIELD_BIT(TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS);
+   nir_def * const mask = nir_load_kcache_r600(
+      b, 1, 32, nir_imm_zero(b, 1, 32),
+      .access = ACCESS_CAN_REORDER,
+      .id_base = TERAKAN_KCACHE_BUFFER_PUSH_CONSTANTS,
+      .base = mask_offset >> 4,
+      .component = (mask_offset >> 2) & 3);
 
    int const sampler_offset_src_index =
       nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset);
