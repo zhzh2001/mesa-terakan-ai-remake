@@ -226,6 +226,15 @@ terakan_barrier_get_dst_actions(struct terakan_gfx_command_writer const * const 
                      VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT)) {
       actions |= TERAKAN_BARRIER_ACTION_INV_TC;
+      /* On chips with a dedicated vertex cache (e.g. Cypress/Barts), VTX fetches used for SSBOs,
+       * uniform texel buffers, and non-KCACHE UBOs read through VC rather than TC, matching r600g.
+       */
+      if (terakan_device_physical_device(device)->chip_info.has_vertex_cache &&
+          (dst_access & (VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT))) {
+         actions |= TERAKAN_BARRIER_ACTION_INV_VC;
+      }
    }
 
    if (dst_access & VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT) {
@@ -363,6 +372,16 @@ terakan_barrier_emit_pending_actions(struct terakan_gfx_command_writer * const c
    if (actions & TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CS) {
       terakan_barrier_emit_event_write(command_writer,
                                        EVENT_TYPE(EVENT_TYPE_CS_PARTIAL_FLUSH) | EVENT_INDEX(4));
+      if ((actions & TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_UAV) &&
+          !terakan_gfx_command_writer_physical_device(command_writer)->chip_info.is_r9xx) {
+         /* On Evergreen (e.g. Cypress), EVENT_WRITE_EOP(FLUSH_AND_INV_CB_DATA_TS) is asynchronous
+          * and SURFACE_SYNC(CB) alone does not reliably publish compute RAT writes before a
+          * subsequent dispatch reads them through VFETCH/TC/VC. Emit CACHE_FLUSH_AND_INV_EVENT
+          * matching r600g r600_memory_barrier().
+          */
+         terakan_barrier_emit_event_write(
+            command_writer, EVENT_TYPE(EVENT_TYPE_CACHE_FLUSH_AND_INV_EVENT) | EVENT_INDEX(0));
+      }
    }
 
    /* Wait packets must precede cache flush events. Otherwise a short meta draw can still be

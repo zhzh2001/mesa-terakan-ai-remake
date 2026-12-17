@@ -66,7 +66,14 @@ terakan_vk_pipeline_compute_num_waves(
     * pipes (including Caicos, which has only one render backend). This is the
     * same lower bound used by the r600 winsys for RADEON_INFO_MAX_PIPES.
     */
-   uint32_t const num_pipes = MAX2(2u, 1u << chip_info->max_render_backends_log2);
+   /* SQ_LDS_ALLOC.NUM_WAVES uses per-SE quad pipes (RADEON_INFO_MAX_PIPES in r600g),
+    * not total render backends across both Shader Engines. On 2-SE chips (Cypress/Hemlock/Barts/
+    * Cayman), max_render_backends_log2 is 3 (8 total = 4 per SE), so shifting by 3 yielded
+    * wave_divisor=128 instead of 64, halving NUM_WAVES and breaking GROUP_BARRIER / LDS sync.
+    */
+   uint32_t const per_se_log2 =
+      chip_info->max_render_backends_log2 - (unsigned)chip_info->two_shader_engines_max;
+   uint32_t const num_pipes = MAX2(2u, 1u << per_se_log2);
    uint32_t const wave_divisor = 16 * num_pipes;
    return DIV_ROUND_UP(group_size, wave_divisor);
 }
