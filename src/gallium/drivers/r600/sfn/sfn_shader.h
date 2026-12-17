@@ -221,6 +221,24 @@ public:
    virtual uint32_t enabled_stream_buffers_mask() const { return 0; }
 
    size_t noutputs() const { return m_outputs.size(); }
+
+   /* True if a store_output found by the scan writes a component of the position-export misc
+    * vector: point size, edge flag, render target layer or viewport index. */
+   bool writes_vs_misc_vector() const
+   {
+      for (auto& [location, output] : m_outputs) {
+         switch (output.varying_slot()) {
+         case VARYING_SLOT_PSIZ:
+         case VARYING_SLOT_EDGE:
+         case VARYING_SLOT_LAYER:
+         case VARYING_SLOT_VIEWPORT:
+            return true;
+         default:
+            break;
+         }
+      }
+      return false;
+   }
    size_t ninputs() const { return m_inputs.size(); }
 
    enum Flags {

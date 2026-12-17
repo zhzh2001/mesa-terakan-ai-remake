@@ -236,6 +236,15 @@ VertexExportForFs::emit_varying_pos(const store_loc& store_info,
        * are not vectorized, as they are not under Vulkan -- used to take a new slot per store, so
        * the second distance of one array landed in CCDIST1 and had no effect.
        */
+      /* The hardware takes the enabled position-export vectors in a fixed order: position, the
+       * misc vector (point size, edge flag, layer, viewport), then CCDIST0 and CCDIST1. When the
+       * misc vector is written, the clip distances therefore start at slot 2, not 1. Without this
+       * a vertex shader writing both point size and clip distances (every DXVK D3D9 vertex shader)
+       * put clip distances 0-3 into the misc slot and left CCDIST1 unwritten, so the hardware
+       * clipped every primitive against garbage. The scan has already seen every output store.
+       */
+      if (m_cur_clip_pos == 1 && m_parent->writes_vs_misc_vector())
+         m_cur_clip_pos = 2;
       if (m_clip_pos_slot[clip_index] < 0)
          m_clip_pos_slot[clip_index] = m_cur_clip_pos++;
       export_slot = m_clip_pos_slot[clip_index];
