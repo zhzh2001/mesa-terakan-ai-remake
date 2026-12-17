@@ -1155,6 +1155,16 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
           !(shader_stages_usable & shader_stage_info->stage)) {
          continue;
       }
+      /* Some D3D clients submit geometry stages without geometryShader.
+       * SFN would compile the preceding VS as an export shader without the
+       * GS input layout it needs. Reject the pipeline before translating it.
+       */
+      if (unlikely(shader_stage_info->stage == VK_SHADER_STAGE_GEOMETRY_BIT &&
+                   !device->vk.enabled_features.geometryShader)) {
+         result = vk_errorf(device, VK_ERROR_VALIDATION_FAILED_EXT,
+                            "Geometry shader stage requires geometryShader");
+         goto fail_pipeline;
+      }
       struct shader_create_data * const shader_data =
          &shaders_create_data[vk_to_mesa_shader_stage(shader_stage_info->stage)];
       /* The `VkPipelineShaderStageCreateInfo` reference in the Vulkan 1.4.349 specification says:
