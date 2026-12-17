@@ -33,9 +33,40 @@ void *
 terakan_bo_map(struct terakan_bo * const bo)
 {
    if (bo->mapping == NULL) {
+      bo->mapping_size = bo->size;
       bo->mapping = bo->device->winsys_fn->bo->map_impl(bo);
    }
    return bo->mapping;
+}
+
+void *
+terakan_bo_map_placed(struct terakan_bo * const bo, void * const address, uint64_t const size)
+{
+   struct terakan_bo_winsys_fn const * const winsys_bo = bo->device->winsys_fn->bo;
+   if (winsys_bo->map_placed_impl == NULL || size == 0 || size > bo->size) {
+      return NULL;
+   }
+   if (bo->mapping != NULL) {
+      return bo->mapping == address ? bo->mapping : NULL;
+   }
+   bo->mapping_size = size;
+   bo->mapping = winsys_bo->map_placed_impl(bo, address);
+   return bo->mapping;
+}
+
+void
+terakan_bo_unmap_reserve(struct terakan_bo * const bo)
+{
+   if (bo->mapping == NULL) {
+      return;
+   }
+   struct terakan_bo_winsys_fn const * const winsys_bo = bo->device->winsys_fn->bo;
+   if (winsys_bo->unmap_reserve_impl != NULL) {
+      winsys_bo->unmap_reserve_impl(bo);
+   } else {
+      winsys_bo->unmap_impl(bo);
+   }
+   bo->mapping = NULL;
 }
 
 void
@@ -72,4 +103,6 @@ terakan_bo_init(struct terakan_bo * const bo, struct terakan_device * const devi
    bo->creation_number = p_atomic_inc_return(&device->last_bo_creation_number);
 
    bo->mapping = NULL;
+
+   bo->mapping_size = 0;
 }

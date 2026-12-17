@@ -96,7 +96,7 @@ terakan_bo_drm_radeon_export_fd(struct terakan_bo * const bo_base, bool const wr
 }
 
 static void *
-terakan_bo_drm_radeon_map_impl(struct terakan_bo * const bo_base)
+terakan_bo_drm_radeon_map_at(struct terakan_bo * const bo_base, void * const address)
 {
    struct terakan_bo_drm_radeon const * const bo =
       container_of(bo_base, struct terakan_bo_drm_radeon const, base);
@@ -119,8 +119,13 @@ terakan_bo_drm_radeon_map_impl(struct terakan_bo * const bo_base)
       return NULL;
    }
 
-   void * const mapping = os_mmap(NULL, (size_t)bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                                  device->render_node_fd, (off_t)gem_mmap_arguments.addr_ptr);
+   /* A placed mapping replaces the application's reservation at `address`, which covers
+    * `mapping_size` bytes; a BO may be larger than that, so map no more than the reservation.
+    */
+   void * const mapping =
+      os_mmap(address, (size_t)bo->base.mapping_size, PROT_READ | PROT_WRITE,
+              MAP_SHARED | (address != NULL ? MAP_FIXED : 0), device->render_node_fd,
+              (off_t)gem_mmap_arguments.addr_ptr);
    if (mapping == MAP_FAILED) {
       vk_loge(VK_LOG_OBJS(terakan_device_log_obj(&device->base)),
               "Failed to map the buffer 0x%" PRIX32 " in the OS: %m", (uint32_t)bo->handle);
@@ -130,10 +135,32 @@ terakan_bo_drm_radeon_map_impl(struct terakan_bo * const bo_base)
    return mapping;
 }
 
+static void *
+terakan_bo_drm_radeon_map_impl(struct terakan_bo * const bo_base)
+{
+   return terakan_bo_drm_radeon_map_at(bo_base, NULL);
+}
+
+static void *
+terakan_bo_drm_radeon_map_placed_impl(struct terakan_bo * const bo_base, void * const address)
+{
+   return terakan_bo_drm_radeon_map_at(bo_base, address);
+}
+
 static void
 terakan_bo_drm_radeon_unmap_impl(struct terakan_bo * const bo_base)
 {
-   os_munmap(bo_base->mapping, (size_t)bo_base->size);
+   os_munmap(bo_base->mapping, (size_t)bo_base->mapping_size);
+}
+
+static void
+terakan_bo_drm_radeon_unmap_reserve_impl(struct terakan_bo * const bo_base)
+{
+   /* Keep the range reserved for the application (Wine's WoW64 address space manager) by mapping
+    * inaccessible anonymous memory over it, the same as RADV.
+    */
+   (void)mmap(bo_base->mapping, (size_t)bo_base->mapping_size, PROT_NONE,
+              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 }
 
 static void
@@ -386,6 +413,8 @@ struct terakan_bo_winsys_fn const terakan_bo_drm_radeon_fn = {
    .export_fd = terakan_bo_drm_radeon_export_fd,
    .map_impl = terakan_bo_drm_radeon_map_impl,
    .unmap_impl = terakan_bo_drm_radeon_unmap_impl,
+   .map_placed_impl = terakan_bo_drm_radeon_map_placed_impl,
+   .unmap_reserve_impl = terakan_bo_drm_radeon_unmap_reserve_impl,
    .free_impl = terakan_bo_drm_radeon_free_impl,
    .allocate_device_memory = terakan_bo_drm_radeon_allocate_device_memory,
    .get_fd_vram_preference = terakan_bo_drm_radeon_get_fd_vram_preference,

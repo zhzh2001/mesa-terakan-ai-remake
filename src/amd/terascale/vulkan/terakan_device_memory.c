@@ -33,6 +33,7 @@
 #include "util/bitscan.h"
 #include "util/macros.h"
 #include "util/u_atomic.h"
+#include "util/os_misc.h"
 #include "util/u_math.h"
 #include "vk_alloc.h"
 #include "vk_log.h"
@@ -141,7 +142,11 @@ terakan_UnmapMemory2KHR(UNUSED VkDevice const device,
    struct terakan_device_memory * const device_memory =
       terakan_device_memory_from_handle(pMemoryUnmapInfo->memory);
 
-   terakan_bo_unmap(device_memory->bo);
+   if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
+      terakan_bo_unmap_reserve(device_memory->bo);
+   } else {
+      terakan_bo_unmap(device_memory->bo);
+   }
 
    return VK_SUCCESS;
 }
@@ -153,7 +158,23 @@ terakan_MapMemory2KHR(VkDevice const deviceHandle, VkMemoryMapInfoKHR const * co
    struct terakan_device_memory * const device_memory =
       terakan_device_memory_from_handle(pMemoryMapInfo->memory);
 
-   void * const mapping = terakan_bo_map(device_memory->bo);
+   void * mapping;
+   if (pMemoryMapInfo->flags & VK_MEMORY_MAP_PLACED_BIT_EXT) {
+      /* memoryMapRangePlaced is not supported, so the whole allocation is mapped and the offset is
+       * 0. The application reserved the allocation size rounded up to the page size.
+       */
+      VkMemoryMapPlacedInfoEXT const * const placed_info =
+         vk_find_struct_const(pMemoryMapInfo->pNext, MEMORY_MAP_PLACED_INFO_EXT);
+      if (placed_info == NULL || placed_info->pPlacedAddress == NULL) {
+         return vk_error(terakan_device_from_handle(deviceHandle), VK_ERROR_MEMORY_MAP_FAILED);
+      }
+      uint64_t page_size = 4096;
+      os_get_page_size(&page_size);
+      mapping = terakan_bo_map_placed(device_memory->bo, placed_info->pPlacedAddress,
+                                      ALIGN_POT(device_memory->vk.size, (VkDeviceSize)page_size));
+   } else {
+      mapping = terakan_bo_map(device_memory->bo);
+   }
    if (mapping == NULL) {
       return vk_error(terakan_device_from_handle(deviceHandle), VK_ERROR_MEMORY_MAP_FAILED);
    }

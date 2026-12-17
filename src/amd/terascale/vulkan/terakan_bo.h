@@ -106,10 +106,25 @@ struct terakan_bo {
    uint32_t creation_number;
 
    void * mapping;
+
+   /* Bytes covered by `mapping`: the whole BO, or for a placed mapping
+    * (VK_EXT_map_memory_placed) only the page-aligned size the application reserved.
+    */
+   uint64_t mapping_size;
 };
 
 void * terakan_bo_map(struct terakan_bo * bo);
 void terakan_bo_unmap(struct terakan_bo * bo);
+
+/* VK_EXT_map_memory_placed: maps the first `size` bytes of the BO at exactly `address`. Returns NULL
+ * if the winsys does not support placed mapping or the BO is already mapped elsewhere.
+ */
+void * terakan_bo_map_placed(struct terakan_bo * bo, void * address, uint64_t size);
+
+/* VK_MEMORY_UNMAP_RESERVE_BIT_EXT: replaces the mapping with an inaccessible reservation of the
+ * same range instead of releasing the address space.
+ */
+void terakan_bo_unmap_reserve(struct terakan_bo * bo);
 
 /* If the buffer is currently mapped, freeing it implicitly unmaps it. */
 void terakan_bo_free(struct terakan_bo * bo, VkAllocationCallbacks const * allocator);
@@ -126,6 +141,13 @@ struct terakan_bo_winsys_fn {
 
    void * (*map_impl)(struct terakan_bo * bo);
    void (*unmap_impl)(struct terakan_bo * bo);
+
+   /* Optional, only needed if the winsys supports VK_EXT_map_memory_placed. `map_placed_impl` maps
+    * `bo->mapping_size` bytes at exactly `address`. `unmap_reserve_impl` replaces the mapping of
+    * `bo->mapping_size` bytes with an inaccessible anonymous reservation.
+    */
+   void * (*map_placed_impl)(struct terakan_bo * bo, void * address);
+   void (*unmap_reserve_impl)(struct terakan_bo * bo);
 
    void (*free_impl)(struct terakan_bo * bo, VkAllocationCallbacks const * allocator);
 

@@ -29,6 +29,7 @@
 #include "terakan_sync_completion.h"
 
 #include "util/macros.h"
+#include "util/os_misc.h"
 #include "vk_alloc.h"
 #include "vk_log.h"
 
@@ -52,7 +53,7 @@
 static void
 terakan_physical_device_drm_radeon_get_winsys_extensions(
    struct terakan_physical_device const * const device_base,
-   struct vk_device_extension_table * const extensions, UNUSED struct vk_features * const features,
+   struct vk_device_extension_table * const extensions, struct vk_features * const features,
    struct vk_properties * const properties)
 {
    struct terakan_physical_device_drm_radeon * const device =
@@ -85,6 +86,17 @@ terakan_physical_device_drm_radeon_get_winsys_extensions(
 
    /* VK_EXT_memory_budget (#238). */
    extensions->EXT_memory_budget = true;
+
+   /* VK_EXT_map_memory_placed (#273). Wine's WoW64 mode needs it to map memory for 32-bit
+    * applications below 4 GiB. Partial-range placement is not implemented.
+    */
+   extensions->EXT_map_memory_placed = true;
+   features->memoryMapPlaced = true;
+   features->memoryMapRangePlaced = false;
+   features->memoryUnmapReserve = true;
+   uint64_t page_size = 4096;
+   os_get_page_size(&page_size);
+   properties->minPlacedMemoryMapAlignment = page_size;
 
    /* VK_EXT_physical_device_drm (#354). */
    extensions->EXT_physical_device_drm = true;
