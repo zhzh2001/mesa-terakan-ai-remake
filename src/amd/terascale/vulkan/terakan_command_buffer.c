@@ -653,6 +653,8 @@ terakan_gfx_command_writer_emit_hw_config(
          terakan_hw_config_sqk_emit_modified_for_compute(command_writer);
 
          terakan_hw_config_draw_emit_modified(command_writer);
+         command_writer->dirty_barrier_actions |=
+            TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CS | TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_UAV;
          return;
       }
 
@@ -688,6 +690,28 @@ terakan_gfx_command_writer_emit_hw_config(
             command_writer);
       }
       terakan_hw_config_sqk_emit_modified_for_draw(command_writer);
+
+      enum terakan_barrier_action_flags dirty =
+         TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_VS |
+         TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS;
+      for (unsigned i = 0; i < TERAKAN_COLOR_HW_RTV_AND_UAV_COUNT; ++i) {
+         if (command_writer->hw_config_draw.cb_color_.bo[i] != NULL) {
+            uint32_t const info = command_writer->hw_config_draw.cb_color_.color[i].info;
+            if (info & S_028C70_RAT(1)) {
+               dirty |= TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_UAV;
+            } else {
+               dirty |= TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_DATA;
+               if (info & (S_028C70_COMPRESSION(1) | S_028C70_FAST_CLEAR(1))) {
+                  dirty |= TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_META;
+               }
+            }
+         }
+      }
+      if (command_writer->hw_config_draw.db_depth_stencil_buffer_.bo != NULL) {
+         dirty |= TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_DATA |
+                  TERAKAN_BARRIER_ACTION_FLUSH_INV_DB_META;
+      }
+      command_writer->dirty_barrier_actions |= dirty;
    }
 }
 
@@ -1085,6 +1109,7 @@ terakan_BeginCommandBuffer(VkCommandBuffer const commandBuffer,
    gfx_command_writer->last_unsynced_cp_dma_sync_dword = NULL;
 
    gfx_command_writer->pending_barrier_actions = 0;
+   gfx_command_writer->dirty_barrier_actions = TERAKAN_BARRIER_DIRTY_TRACKED_ACTIONS;
 
    gfx_command_writer->post_buffer_copy_write_barrier_actions = 0;
    gfx_command_writer->post_color_image_copy_write_barrier_actions = 0;

@@ -338,6 +338,7 @@ terakan_hw_config_shared_draw_emit_sq_thread_stack_resource_mgmt(
           sizeof(uint32_t) * 3);
    packet += 3;
    terakan_gfx_command_writer_emit_done(command_writer, packet);
+   command_writer->hw_config_shared.draw_.sq_thread_stack_resource_mgmt.ps_modified = false;
 }
 
 static void

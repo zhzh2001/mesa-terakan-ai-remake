@@ -278,10 +278,14 @@ terakan_app_config_draw_apply_sq_pgm_pre_rasterization(
          S_008C20_NUM_PS_STACK_ENTRIES(chip_info->sq_max_stack_entries -
                                        vertex_stage_stack_entries * hw_vertex_stage_count) |
             S_008C20_NUM_VS_STACK_ENTRIES(vertex_stage_stack_entries),
-         S_008C24_NUM_GS_STACK_ENTRIES(vertex_stage_stack_entries) |
-            S_008C24_NUM_ES_STACK_ENTRIES(vertex_stage_stack_entries),
-         S_008C28_NUM_HS_STACK_ENTRIES(vertex_stage_stack_entries) |
-            S_008C28_NUM_LS_STACK_ENTRIES(vertex_stage_stack_entries),
+         geometry_shader_enable
+            ? (S_008C24_NUM_GS_STACK_ENTRIES(vertex_stage_stack_entries) |
+               S_008C24_NUM_ES_STACK_ENTRIES(vertex_stage_stack_entries))
+            : 0,
+         tessellation_enable
+            ? (S_008C28_NUM_HS_STACK_ENTRIES(vertex_stage_stack_entries) |
+               S_008C28_NUM_LS_STACK_ENTRIES(vertex_stage_stack_entries))
+            : 0,
       };
       terakan_hw_config_shared_draw_set_sq_stack_resource_mgmt(&command_writer->hw_config_shared,
                                                                sq_stack_resource_mgmt);
@@ -753,7 +757,9 @@ terakan_app_config_draw_apply_pa_vport(struct terakan_gfx_command_writer * const
    /* TODO(Triang3l): Skip applying viewports 1... except for the guard band if the hardware vertex
     * shader doesn't write a viewport ID.
     */
-   uint8_t const vport_addressable_count = TERAKAN_HW_CONFIG_DRAW_PA_VPORT_COUNT;
+   struct terakan_device const * const device = terakan_gfx_command_writer_device(command_writer);
+   uint8_t const vport_addressable_count =
+      device->vk.enabled_features.multiViewport ? TERAKAN_HW_CONFIG_DRAW_PA_VPORT_COUNT : 1;
    uint8_t const vport_needed_count =
       MIN2(app_config->pa_vport_.vport_count, vport_addressable_count);
 

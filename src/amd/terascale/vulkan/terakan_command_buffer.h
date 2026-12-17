@@ -380,6 +380,7 @@ struct terakan_gfx_command_writer {
    uint32_t * last_unsynced_cp_dma_sync_dword;
 
    enum terakan_barrier_action_flags pending_barrier_actions;
+   enum terakan_barrier_action_flags dirty_barrier_actions;
 
    /* Actions the next barrier with srcAccessMask & TRANSFER_WRITE, srcStageMask & COPY should
     * perform, depending on how these transfers were actually performed.

@@ -180,7 +180,7 @@ terakan_barrier_get_src_actions(struct terakan_gfx_command_writer * const comman
       }
    }
 
-   if (src_access & (VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT)) {
+   if (src_access & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT) {
       struct terakan_device const * const device =
          terakan_gfx_command_writer_device(command_writer);
       VkPipelineStageFlags2 const src_uav_stages =
@@ -339,23 +339,21 @@ terakan_barrier_emit_event_write(struct terakan_gfx_command_writer * const comma
    terakan_gfx_command_writer_emit_done(command_writer, packet);
 }
 
-void
-terakan_barrier_emit_pending_actions(struct terakan_gfx_command_writer * const command_writer,
-                                     uint32_t const allowed_actions)
+static void
+terakan_barrier_emit_actions_impl(struct terakan_gfx_command_writer * const command_writer,
+                                  enum terakan_barrier_action_flags actions)
 {
-   enum terakan_barrier_action_flags actions =
-      command_writer->pending_barrier_actions & allowed_actions;
-   /* Nonzero mostly outside render passes, skip lots of checks if there's nothing to do. */
    if (actions == 0) {
       return;
    }
+   uint32_t cleared_dirty = actions & TERAKAN_BARRIER_DIRTY_TRACKED_ACTIONS;
    if (actions & TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS) {
-      /* Clear VS_PARTIAL_FLUSH in post-transfer barrier actions too as it's included in
-       * PS_PARTIAL_FLUSH.
-       */
-      actions |= TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_VS;
+      cleared_dirty |= TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_VS;
    }
-   command_writer->pending_barrier_actions &= ~actions;
+   if (actions & TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_UAV) {
+      cleared_dirty |= TERAKAN_BARRIER_ACTION_FLUSH_INV_CB_RTV_DATA;
+   }
+   command_writer->dirty_barrier_actions &= ~cleared_dirty;
 
    uint32_t cp_coher_cntl_cb_db_dest_base_ena = 0;
    uint32_t cp_coher_cntl = 0;
@@ -511,12 +509,40 @@ terakan_barrier_emit_pending_actions(struct terakan_gfx_command_writer * const c
 }
 
 void
+terakan_barrier_emit_pending_actions(struct terakan_gfx_command_writer * const command_writer,
+                                     uint32_t const allowed_actions)
+{
+   enum terakan_barrier_action_flags pending =
+      command_writer->pending_barrier_actions & allowed_actions;
+   /* Nonzero mostly outside render passes, skip lots of checks if there's nothing to do. */
+   if (pending == 0) {
+      return;
+   }
+   if (pending & TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS) {
+      /* Clear VS_PARTIAL_FLUSH in post-transfer barrier actions too as it's included in
+       * PS_PARTIAL_FLUSH.
+       */
+      pending |= TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_VS;
+   }
+   command_writer->pending_barrier_actions &= ~pending;
+
+   enum terakan_barrier_action_flags actions =
+      pending & (~(uint32_t)TERAKAN_BARRIER_DIRTY_TRACKED_ACTIONS |
+                 command_writer->dirty_barrier_actions);
+   terakan_barrier_emit_actions_impl(command_writer, actions);
+}
+
+void
 terakan_barrier_emit_actions_unconditionally(
    struct terakan_gfx_command_writer * const command_writer, uint32_t const actions)
 {
    assert(!(actions & ~(uint32_t)TERAKAN_BARRIER_ACTIONS_ALL));
-   command_writer->pending_barrier_actions |= actions;
-   terakan_barrier_emit_pending_actions(command_writer, actions);
+   uint32_t clear_pending = actions;
+   if (actions & TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_PS) {
+      clear_pending |= TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CP_THROUGH_VS;
+   }
+   command_writer->pending_barrier_actions &= ~clear_pending;
+   terakan_barrier_emit_actions_impl(command_writer, actions);
 }
 
 /* Evergreen TXF_MS uses FMASK to map sample indices. Unlike r600's combined CMASK/FMASK setup,
