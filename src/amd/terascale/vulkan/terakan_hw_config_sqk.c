@@ -995,7 +995,7 @@ terakan_hw_config_sqk_emit_modified_resources_vertex(
    }
 
    __bitset_andnot(stage->modified.resources, stage->modified.resources, stage->usage->resources,
-                   TERAKAN_RESOURCE_HW_COUNT_VERTEX);
+                   ARRAY_SIZE(resources_to_emit));
 }
 
 static void
