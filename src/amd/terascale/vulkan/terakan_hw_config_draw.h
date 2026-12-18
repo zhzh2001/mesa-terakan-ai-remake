@@ -413,6 +413,7 @@ enum terakan_hw_config_draw_entry {
     */
    TERAKAN_HW_CONFIG_DRAW_ENTRY_VGT_LS_HS_CONFIG,
    TERAKAN_HW_CONFIG_DRAW_ENTRY_VGT_TF_PARAM,
+   TERAKAN_HW_CONFIG_DRAW_ENTRY_GS_STATE,
 
    TERAKAN_HW_CONFIG_DRAW_ENTRY_SQ_PGM_FS,
    TERAKAN_HW_CONFIG_DRAW_ENTRY_SQ_PGM_VS,
@@ -494,6 +495,9 @@ struct terakan_hw_config_draw {
 
    uint32_t vgt_ls_hs_config_;
    uint32_t vgt_tf_param_;
+
+   struct terakan_shader_static const * gs_state_;
+   bool gs_rings_enabled_in_ib_;
 
    /* Sequencer. */
 
@@ -751,6 +755,17 @@ terakan_hw_config_draw_set_vgt_tf_param(struct terakan_hw_config_draw * const co
 {
    terakan_hw_config_draw_set_single_register_(
       config, TERAKAN_HW_CONFIG_DRAW_ENTRY_VGT_TF_PARAM, &config->vgt_tf_param_, value);
+}
+
+static inline void
+terakan_hw_config_draw_set_gs_state(struct terakan_hw_config_draw * const config,
+                                    struct terakan_shader_static const * const value)
+{
+   if (config->gs_state_ == value) {
+      return;
+   }
+   config->gs_state_ = value;
+   BITSET_SET(config->entries_modified_, TERAKAN_HW_CONFIG_DRAW_ENTRY_GS_STATE);
 }
 
 /* Binding a NULL BO causes a return-only shader to be used. */

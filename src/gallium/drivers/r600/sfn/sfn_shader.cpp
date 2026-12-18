@@ -2035,6 +2035,7 @@ Shader::get_shader_info(r600_shader *sh_info)
       io.spi_sid = info.spi_sid();
       io.write_mask = info.writemask();
       io.export_param = info.export_param();
+      io.ring_offset = index * 16;
       if (info.export_param() >= 0)
          sh_info->highest_export_param = MAX2(unsigned(info.export_param()),
                                               sh_info->highest_export_param);

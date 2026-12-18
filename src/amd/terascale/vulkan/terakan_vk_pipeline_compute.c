@@ -258,7 +258,8 @@ terakan_vk_pipeline_compute_create(struct terakan_device * const device,
       &shader->push_constants_usage.driver_constants, NULL);
 
    union r600_shader_key shader_key = {};
-   VkResult result = terakan_shader_impl_compile(shader, device, &shader_key, nir, allocator);
+   VkResult result =
+      terakan_shader_impl_compile(shader, device, &shader_key, nir, NULL, allocator);
    ralloc_free(nir);
    if (result != VK_SUCCESS) {
       terakan_vk_pipeline_compute_destroy(&device->vk, &pipeline->vk, allocator);

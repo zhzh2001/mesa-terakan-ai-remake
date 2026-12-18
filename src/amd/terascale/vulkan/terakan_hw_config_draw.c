@@ -448,18 +448,8 @@ terakan_hw_config_draw_emit_constant(struct terakan_gfx_command_writer * const c
       0,                          /* R_028A38_VGT_GROUP_VECT_0_FMT_CNTL */
       0,                          /* R_028A3C_VGT_GROUP_VECT_1_FMT_CNTL */
 
-      /* TODO(Triang3l): Expose geometry shader configuration. */
-      TERAKAN_HW_CONFIG_DRAW_EMIT_CONSTANT_SINGLE(R_028A40_VGT_GS_MODE,
-                                                  S_028A40_MODE(V_028A40_GS_OFF)),
-
-      /* TODO(Triang3l): Expose geometry shader configuration. */
-      TERAKAN_HW_CONFIG_DRAW_EMIT_CONSTANT_SINGLE(R_028A84_VGT_PRIMITIVEID_EN, 0),
-
       /* TODO(Triang3l): Expose stream output configuration and viewport index output. */
       TERAKAN_HW_CONFIG_DRAW_EMIT_CONSTANT_SINGLE(R_028AB4_VGT_REUSE_OFF, 0),
-
-      /* TODO(Triang3l): Expose tessellation and geometry shader configuration. */
-      TERAKAN_HW_CONFIG_DRAW_EMIT_CONSTANT_SINGLE(R_028AB8_VGT_VTX_CNT_EN, 0),
 
       TERAKAN_HW_CONFIG_DRAW_EMIT_CONSTANT_RANGE(R_028AC0_DB_SRESULTS_COMPARE_STATE0,
                                                  R_028AC8_DB_PRELOAD_CONTROL),
@@ -735,9 +725,19 @@ terakan_hw_config_draw_emit_vgt_shader_stages_en(
       assert(packet_dwords == 0);
       return;
    }
-   terakan_hw_config_draw_emit_context_register(
-      command_writer, R_028B54_VGT_SHADER_STAGES_EN,
-      command_writer->hw_config_draw.vgt_shader_stages_en_);
+   uint32_t const stages_en = command_writer->hw_config_draw.vgt_shader_stages_en_;
+   uint32_t * packet = terakan_gfx_command_writer_emit(
+      command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 6);
+   if (unlikely(packet == NULL)) {
+      return;
+   }
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028AB8_VGT_VTX_CNT_EN);
+   *packet++ = stages_en != 0 ? 1u : 0u;
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028B54_VGT_SHADER_STAGES_EN);
+   *packet++ = stages_en;
+   terakan_gfx_command_writer_emit_done(command_writer, packet);
 }
 
 static void
@@ -768,6 +768,174 @@ terakan_hw_config_draw_emit_vgt_tf_param(struct terakan_gfx_command_writer * con
    }
    terakan_hw_config_draw_emit_context_register(command_writer, R_028B6C_VGT_TF_PARAM,
                                                 command_writer->hw_config_draw.vgt_tf_param_);
+}
+
+static void
+terakan_hw_config_draw_emit_gs_state(struct terakan_gfx_command_writer * const command_writer)
+{
+   if (terakan_gfx_command_writer_physical_device(command_writer)->chip_info.is_terascale_1) {
+      return;
+   }
+
+   struct terakan_shader_static const * const gs_shader =
+      command_writer->hw_config_draw.gs_state_;
+   bool const enable = gs_shader != NULL;
+
+   if (enable != command_writer->hw_config_draw.gs_rings_enabled_in_ib_) {
+      if (enable) {
+         struct terakan_device const * const device =
+            terakan_gfx_command_writer_device(command_writer);
+         assert(device->esgs_ring_bo != NULL && device->gsvs_ring_bo != NULL);
+
+         uint32_t * packet = terakan_gfx_command_writer_emit_with_bo(
+            command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 18, 2, 2, 0);
+         if (unlikely(packet == NULL)) {
+            return;
+         }
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008040_WAIT_UNTIL);
+         *packet++ = S_008040_WAIT_3D_IDLE(1);
+         *packet++ = PKT3(PKT3_EVENT_WRITE, 0, 0);
+         *packet++ = EVENT_TYPE(EVENT_TYPE_VGT_FLUSH) | EVENT_INDEX(0);
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 2, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008C40_SQ_ESGS_RING_BASE);
+         uint32_t const * const packet_esgs_base = packet;
+         *packet++ = (uint32_t)(device->esgs_ring_bo->va >> 8);
+         *packet++ = TERAKAN_GS_ESGS_RING_SIZE_BYTES >> 8;
+         terakan_gfx_command_writer_add_relocation(
+            command_writer, &packet, packet_esgs_base, *packet_esgs_base,
+            TERASCALE_WDDM_PATCH_IDS_SQ_ESGS_RING_BASE,
+            terakan_bo_reference_writer_add_reference(&command_writer->base.bo_reference_writer,
+                                                      device->esgs_ring_bo, true, true,
+                                                      TERAKAN_BO_PRIORITY_SHADER_RINGS));
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 2, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008C48_SQ_GSVS_RING_BASE);
+         uint32_t const * const packet_gsvs_base = packet;
+         *packet++ = (uint32_t)(device->gsvs_ring_bo->va >> 8);
+         *packet++ = TERAKAN_GS_GSVS_RING_SIZE_BYTES >> 8;
+         terakan_gfx_command_writer_add_relocation(
+            command_writer, &packet, packet_gsvs_base, *packet_gsvs_base,
+            TERASCALE_WDDM_PATCH_IDS_SQ_GSVS_RING_BASE,
+            terakan_bo_reference_writer_add_reference(&command_writer->base.bo_reference_writer,
+                                                      device->gsvs_ring_bo, true, true,
+                                                      TERAKAN_BO_PRIORITY_SHADER_RINGS));
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008040_WAIT_UNTIL);
+         *packet++ = S_008040_WAIT_3D_IDLE(1);
+         *packet++ = PKT3(PKT3_EVENT_WRITE, 0, 0);
+         *packet++ = EVENT_TYPE(EVENT_TYPE_VGT_FLUSH) | EVENT_INDEX(0);
+
+         terakan_gfx_command_writer_emit_done(command_writer, packet);
+      } else {
+         uint32_t * packet = terakan_gfx_command_writer_emit(
+            command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 16);
+         if (unlikely(packet == NULL)) {
+            return;
+         }
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008040_WAIT_UNTIL);
+         *packet++ = S_008040_WAIT_3D_IDLE(1);
+         *packet++ = PKT3(PKT3_EVENT_WRITE, 0, 0);
+         *packet++ = EVENT_TYPE(EVENT_TYPE_VGT_FLUSH) | EVENT_INDEX(0);
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008C44_SQ_ESGS_RING_SIZE);
+         *packet++ = 0;
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008C4C_SQ_GSVS_RING_SIZE);
+         *packet++ = 0;
+
+         *packet++ = PKT3(PKT3_SET_CONFIG_REG, 1, 0);
+         *packet++ = TERAKAN_CONFIG_REG_OFFSET(R_008040_WAIT_UNTIL);
+         *packet++ = S_008040_WAIT_3D_IDLE(1);
+         *packet++ = PKT3(PKT3_EVENT_WRITE, 0, 0);
+         *packet++ = EVENT_TYPE(EVENT_TYPE_VGT_FLUSH) | EVENT_INDEX(0);
+
+         terakan_gfx_command_writer_emit_done(command_writer, packet);
+      }
+      command_writer->hw_config_draw.gs_rings_enabled_in_ib_ = enable;
+   }
+
+   if (!enable) {
+      uint32_t * packet = terakan_gfx_command_writer_emit(
+         command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 6);
+      if (unlikely(packet == NULL)) {
+         return;
+      }
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A40_VGT_GS_MODE);
+      *packet++ = S_028A40_MODE(V_028A40_GS_OFF);
+      *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+      *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A84_VGT_PRIMITIVEID_EN);
+      *packet++ = 0;
+      terakan_gfx_command_writer_emit_done(command_writer, packet);
+      return;
+   }
+
+   static_assert(R_028904_SQ_GSVS_RING_ITEMSIZE == R_028900_SQ_ESGS_RING_ITEMSIZE + 4 &&
+                    R_028920_SQ_GS_VERT_ITEMSIZE_1 == R_02891C_SQ_GS_VERT_ITEMSIZE + 4 &&
+                    R_028924_SQ_GS_VERT_ITEMSIZE_2 == R_02891C_SQ_GS_VERT_ITEMSIZE + 8 &&
+                    R_028928_SQ_GS_VERT_ITEMSIZE_3 == R_02891C_SQ_GS_VERT_ITEMSIZE + 12 &&
+                    R_02892C_SQ_GSVS_RING_OFFSET_1 == R_02891C_SQ_GS_VERT_ITEMSIZE + 16 &&
+                    R_028930_SQ_GSVS_RING_OFFSET_2 == R_02891C_SQ_GS_VERT_ITEMSIZE + 20 &&
+                    R_028934_SQ_GSVS_RING_OFFSET_3 == R_02891C_SQ_GS_VERT_ITEMSIZE + 24 &&
+                    R_028A58_ES_PER_GS == R_028A54_GS_PER_ES + 4 &&
+                    R_028A5C_GS_PER_VS == R_028A54_GS_PER_ES + 8,
+                 "Evergreen GS context registers must be consecutive");
+
+   uint32_t * packet = terakan_gfx_command_writer_emit(
+      command_writer, TERAKAN_GFX_COMMAND_WRITER_EMIT_CONTENTS_CONFIG, 33);
+   if (unlikely(packet == NULL)) {
+      return;
+   }
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A40_VGT_GS_MODE);
+   *packet++ = gs_shader->stage.gs.vgt_gs_mode;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A84_VGT_PRIMITIVEID_EN);
+   *packet++ = gs_shader->stage.gs.vgt_primitiveid_en;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028B38_VGT_GS_MAX_VERT_OUT);
+   *packet++ = gs_shader->stage.gs.vgt_gs_max_vert_out;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A6C_VGT_GS_OUT_PRIM_TYPE);
+   *packet++ = gs_shader->stage.gs.vgt_gs_out_prim_type;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 1, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028B90_VGT_GS_INSTANCE_CNT);
+   *packet++ = gs_shader->stage.gs.vgt_gs_instance_cnt;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 2, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028900_SQ_ESGS_RING_ITEMSIZE);
+   *packet++ = gs_shader->stage.gs.sq_esgs_ring_itemsize;
+   *packet++ = gs_shader->stage.gs.sq_gsvs_ring_itemsize;
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 7, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_02891C_SQ_GS_VERT_ITEMSIZE);
+   *packet++ = gs_shader->stage.gs.sq_gs_vert_itemsize[0];
+   *packet++ = gs_shader->stage.gs.sq_gs_vert_itemsize[1];
+   *packet++ = gs_shader->stage.gs.sq_gs_vert_itemsize[2];
+   *packet++ = gs_shader->stage.gs.sq_gs_vert_itemsize[3];
+   *packet++ = gs_shader->stage.gs.sq_gsvs_ring_offset[0];
+   *packet++ = gs_shader->stage.gs.sq_gsvs_ring_offset[1];
+   *packet++ = gs_shader->stage.gs.sq_gsvs_ring_offset[2];
+
+   *packet++ = PKT3(PKT3_SET_CONTEXT_REG, 3, 0);
+   *packet++ = TERAKAN_CONTEXT_REG_OFFSET(R_028A54_GS_PER_ES);
+   *packet++ = 0x80;
+   *packet++ = 0x100;
+   *packet++ = 0x2;
+
+   terakan_gfx_command_writer_emit_done(command_writer, packet);
 }
 
 static void
@@ -2556,6 +2724,7 @@ static terakan_hw_config_draw_emit_function const
       [TERAKAN_HW_CONFIG_DRAW_ENTRY_VGT_LS_HS_CONFIG] =
          terakan_hw_config_draw_emit_vgt_ls_hs_config,
       [TERAKAN_HW_CONFIG_DRAW_ENTRY_VGT_TF_PARAM] = terakan_hw_config_draw_emit_vgt_tf_param,
+      [TERAKAN_HW_CONFIG_DRAW_ENTRY_GS_STATE] = terakan_hw_config_draw_emit_gs_state,
       [TERAKAN_HW_CONFIG_DRAW_ENTRY_SQ_PGM_FS] = terakan_hw_config_draw_emit_sq_pgm_fs,
       [TERAKAN_HW_CONFIG_DRAW_ENTRY_SQ_PGM_VS] = terakan_hw_config_draw_emit_sq_pgm_vs,
       [TERAKAN_HW_CONFIG_DRAW_ENTRY_SQ_PGM_PS] = terakan_hw_config_draw_emit_sq_pgm_ps,
@@ -2669,6 +2838,7 @@ void
 terakan_hw_config_draw_set_all_modified(struct terakan_hw_config_draw * const config)
 {
    BITSET_ONES(config->entries_modified_);
+   config->gs_rings_enabled_in_ib_ = false;
 
    config->sq_ring_itemsize_.modified_bits = BITFIELD_MASK(TERAKAN_SHADER_RING_INDEX_COUNT);
 
@@ -2705,6 +2875,8 @@ terakan_hw_config_draw_reset(struct terakan_hw_config_draw * const config)
 
    config->vgt_ls_hs_config_ = TERAKAN_HW_CONFIG_DRAW_DEFAULT_VGT_LS_HS_CONFIG;
    config->vgt_tf_param_ = TERAKAN_HW_CONFIG_DRAW_DEFAULT_VGT_TF_PARAM;
+   config->gs_state_ = NULL;
+   config->gs_rings_enabled_in_ib_ = false;
 
    config->sq_pgm_fs_.bo = NULL;
    config->sq_pgm_fs_.va_shr8 = 0;

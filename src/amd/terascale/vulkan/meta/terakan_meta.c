@@ -256,6 +256,7 @@ terakan_meta_config_draw_begin(
 
    terakan_hw_config_draw_set_vgt_shader_stages_en(&command_writer->hw_config_draw,
                                                    S_028B54_VS_EN(V_028B54_VS_STAGE_REAL));
+   terakan_hw_config_draw_set_gs_state(&command_writer->hw_config_draw, NULL);
 
    uint32_t const pre_rasterization_shader_rings = BITFIELD_BIT(TERAKAN_SHADER_RING_INDEX_LSTMP) |
                                                    BITFIELD_BIT(TERAKAN_SHADER_RING_INDEX_HSTMP) |

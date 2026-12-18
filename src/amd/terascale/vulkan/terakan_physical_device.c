@@ -578,7 +578,7 @@ terakan_physical_device_get_capabilities(
    features_out->fullDrawIndexUint32 = true;
    features_out->imageCubeArray = true;
    features_out->independentBlend = true;
-   /* TODO(Triang3l): geometryShader. */
+   features_out->geometryShader = !chip_info->is_terascale_1 && !chip_info->is_r9xx;
    /* TODO(Triang3l): tessellationShader. */
    features_out->sampleRateShading = true;
    features_out->dualSrcBlend = true;
@@ -872,7 +872,15 @@ terakan_physical_device_get_capabilities(
 
    /* TODO(Triang3l): Tessellation limits. */
 
-   /* TODO(Triang3l): Geometry shader limits. */
+   if (!chip_info->is_terascale_1 && !chip_info->is_r9xx) {
+      properties_out->maxGeometryShaderInvocations = 32;
+      properties_out->maxGeometryInputComponents =
+         4 * TERAKAN_LIMITS_HW_PARAMETER_CACHE_VECTOR_COUNT;
+      properties_out->maxGeometryOutputComponents =
+         4 * TERAKAN_LIMITS_HW_PARAMETER_CACHE_VECTOR_COUNT;
+      properties_out->maxGeometryOutputVertices = 1024;
+      properties_out->maxGeometryTotalOutputComponents = 1024;
+   }
 
    properties_out->maxFragmentInputComponents = 4 * TERAKAN_LIMITS_HW_PARAMETER_CACHE_VECTOR_COUNT;
 

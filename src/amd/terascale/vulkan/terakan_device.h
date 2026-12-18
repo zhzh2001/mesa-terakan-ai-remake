@@ -115,9 +115,19 @@ struct terakan_device {
     */
    struct terakan_queue_submission_size command_buffer_submission_size_gfx;
 
+   /* Lazily allocated Evergreen ES->GS and GS->VS ring buffers for geometry shaders. */
+   mtx_t gs_rings_mutex;
+   struct terakan_bo * esgs_ring_bo;
+   struct terakan_bo * gsvs_ring_bo;
+
    /* Each queue is optional, if requested by the application. */
    struct terakan_queue * queue_graphics;
 };
+
+#define TERAKAN_GS_ESGS_RING_SIZE_BYTES (0x40000u)
+#define TERAKAN_GS_GSVS_RING_SIZE_BYTES (0x2000000u)
+
+VkResult terakan_device_ensure_gs_rings(struct terakan_device * device);
 
 VK_DEFINE_HANDLE_CASTS(terakan_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
 

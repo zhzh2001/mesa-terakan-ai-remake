@@ -1246,9 +1246,29 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
       ralloc_free(tess_eval_nir);
    }
 
-   u_foreach_bit (shader_stage_vk_bit_index, pipeline->shader_stages) {
-      gl_shader_stage const shader_stage =
-         vk_to_mesa_shader_stage((VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index));
+   if (pipeline_has_geometry) {
+      result = terakan_device_ensure_gs_rings(device);
+      if (result != VK_SUCCESS) {
+         goto fail_pipeline;
+      }
+   }
+
+   /* Compile GEOMETRY before VERTEX/TESS_EVAL so the export stage receives the GS input layout. */
+   static gl_shader_stage const compile_order[] = {
+      MESA_SHADER_GEOMETRY,
+      MESA_SHADER_VERTEX,
+      MESA_SHADER_TESS_CTRL,
+      MESA_SHADER_TESS_EVAL,
+      MESA_SHADER_FRAGMENT,
+   };
+   for (unsigned compile_order_index = 0; compile_order_index < ARRAY_SIZE(compile_order);
+        ++compile_order_index) {
+      gl_shader_stage const shader_stage = compile_order[compile_order_index];
+      VkShaderStageFlagBits const shader_stage_vk_bit = mesa_to_vk_shader_stage(shader_stage);
+      if (!(pipeline->shader_stages & shader_stage_vk_bit)) {
+         continue;
+      }
+      unsigned const shader_stage_vk_bit_index = ffs(shader_stage_vk_bit) - 1;
       struct shader_create_data const * const shader_data = &shaders_create_data[shader_stage];
 
       if (shader_stage == MESA_SHADER_FRAGMENT) {
@@ -1358,6 +1378,14 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
          shader_key.tes.as_es = pipeline_has_geometry;
          break;
 
+      case MESA_SHADER_GEOMETRY:
+         if (!BITSET_TEST(state.dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
+             state.ia != NULL &&
+             state.ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY) {
+            shader_key.gs.tri_strip_adj_fix = true;
+         }
+         break;
+
       default:
          break;
       }
@@ -1368,7 +1396,13 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
                  nir->info.name != NULL ? nir->info.name : "unnamed");
       }
 
-      result = terakan_shader_impl_compile(shader, device, &shader_key, nir, allocator);
+      struct r600_shader const * const gs_shader_opt =
+         ((shader_stage == MESA_SHADER_VERTEX && shader_key.vs.as_es) ||
+          (shader_stage == MESA_SHADER_TESS_EVAL && shader_key.tes.as_es))
+            ? &pipeline->shaders[MESA_SHADER_GEOMETRY].shader
+            : NULL;
+      result =
+         terakan_shader_impl_compile(shader, device, &shader_key, nir, gs_shader_opt, allocator);
       ralloc_free(nir);
       if (result != VK_SUCCESS) {
          goto fail_shaders;
@@ -1387,6 +1421,10 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
                  (void *)pipeline, (unsigned)shader_stage, shader_data->spirv_size_bytes,
                  spirv_hash_hex, shader->shader.bc.ndw, shader->shader.bc.ngpr,
                  shader->shader.bc.nstack, machine_hash_hex);
+      }
+      if (shader_stage == MESA_SHADER_VERTEX && shader_key.vs.as_es) {
+         /* The GS copy shader (hardware VS) reads the GSVS ring from VS/ES resource slot 159. */
+         BITSET_SET(shader->sqk_usage.resources, TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC);
       }
       compiled_shader_stages |= BITFIELD_BIT(shader_stage_vk_bit_index);
    }
@@ -1452,10 +1490,15 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
       }
    }
    u_foreach_bit (shader_stage_vk_bit_index, pipeline->shader_stages) {
-      struct terakan_shader_impl * const shader = &pipeline->shaders[vk_to_mesa_shader_stage(
-         (VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index))];
+      gl_shader_stage const shader_stage =
+         vk_to_mesa_shader_stage((VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index));
+      struct terakan_shader_impl * const shader = &pipeline->shaders[shader_stage];
       shader->static_state.program_va_shr8 = shader_bo_bytes_shr8;
       shader_bo_bytes_shr8 += DIV_ROUND_UP(shader->shader.bc.ndw, (uint32_t)1 << (8 - 2));
+      if (shader_stage == MESA_SHADER_GEOMETRY) {
+         shader->gs.copy_static.program_va_shr8 = shader_bo_bytes_shr8;
+         shader_bo_bytes_shr8 += DIV_ROUND_UP(shader->gs.copy_bc.ndw, (uint32_t)1 << (8 - 2));
+      }
    }
 
    /* 32 bits are enough for the BO size, as qword addresses in shader control flow instructions are
@@ -1486,8 +1529,9 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
          pipeline->vertex_input.sq_pgm_fetch.va_shr8 += shader_bo_va_shr8;
       }
       u_foreach_bit (shader_stage_vk_bit_index, pipeline->shader_stages) {
-         struct terakan_shader_impl * const shader = &pipeline->shaders[vk_to_mesa_shader_stage(
-            (VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index))];
+         gl_shader_stage const shader_stage = vk_to_mesa_shader_stage(
+            (VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index));
+         struct terakan_shader_impl * const shader = &pipeline->shaders[shader_stage];
          util_memcpy_cpu_to_le32(
             shader_bo_mapping + (shader->static_state.program_va_shr8 << (8 - 2)),
             shader->shader.bc.bytecode, (uint32_t)sizeof(uint32_t) * shader->shader.bc.ndw);
@@ -1495,6 +1539,14 @@ terakan_vk_pipeline_graphics_create(struct terakan_device * const device,
          shader->static_state.program_va_shr8 += shader_bo_va_shr8;
          /* Destroy the data needed only for creation. */
          r600_bytecode_clear(&shader->shader.bc);
+         if (shader_stage == MESA_SHADER_GEOMETRY) {
+            util_memcpy_cpu_to_le32(
+               shader_bo_mapping + (shader->gs.copy_static.program_va_shr8 << (8 - 2)),
+               shader->gs.copy_bc.bytecode, (uint32_t)sizeof(uint32_t) * shader->gs.copy_bc.ndw);
+            shader->gs.copy_static.program_bo = pipeline->shader_bo;
+            shader->gs.copy_static.program_va_shr8 += shader_bo_va_shr8;
+            r600_bytecode_clear(&shader->gs.copy_bc);
+         }
       }
       terakan_bo_unmap(pipeline->shader_bo);
    }
@@ -1510,6 +1562,9 @@ fail_shaders:
          vk_to_mesa_shader_stage((VkShaderStageFlagBits)BITFIELD_BIT(shader_stage_vk_bit_index));
       struct terakan_shader_impl * const shader = &pipeline->shaders[shader_stage];
       r600_bytecode_clear(&shader->shader.bc);
+      if (shader_stage == MESA_SHADER_GEOMETRY) {
+         r600_bytecode_clear(&shader->gs.copy_bc);
+      }
    }
 fail_pipeline:
    terakan_vk_pipeline_graphics_destroy(&device->vk, &pipeline->vk, allocator);

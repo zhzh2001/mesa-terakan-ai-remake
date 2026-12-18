@@ -772,7 +772,7 @@ r600_nir_gs_load_deref_io_to_indirect_per_vertex_input(nir_builder *b,
    return true;
 }
 
-static bool
+bool
 r600_gs_load_deref_io_to_indirect_per_vertex_input(nir_shader *shader)
 {
    struct indirect_per_vertex indirect_per_vertex = {nullptr};

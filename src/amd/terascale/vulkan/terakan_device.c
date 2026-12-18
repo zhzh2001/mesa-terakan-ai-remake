@@ -72,6 +72,14 @@ terakan_device_finish(struct terakan_device * const device)
    cnd_destroy(&device->completion_condition);
    mtx_destroy(&device->completion_mutex);
 
+   if (device->gsvs_ring_bo != NULL) {
+      terakan_bo_free(device->gsvs_ring_bo, NULL);
+   }
+   if (device->esgs_ring_bo != NULL) {
+      terakan_bo_free(device->esgs_ring_bo, NULL);
+   }
+   mtx_destroy(&device->gs_rings_mutex);
+
    terakan_bo_free(device->meta_shaders_bo, NULL);
 
    terakan_bo_free(device->query_accumulator_bo, NULL);
@@ -87,6 +95,34 @@ terakan_device_finish(struct terakan_device * const device)
    }
 
    vk_device_finish(&device->vk);
+}
+
+VkResult
+terakan_device_ensure_gs_rings(struct terakan_device * const device)
+{
+   mtx_lock(&device->gs_rings_mutex);
+   VkResult result = VK_SUCCESS;
+   if (device->esgs_ring_bo == NULL) {
+      result = device->winsys_fn->bo->allocate_device_memory(
+         device, TERAKAN_GS_ESGS_RING_SIZE_BYTES, 256, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+         NULL, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &device->esgs_ring_bo);
+      if (result != VK_SUCCESS) {
+         result = vk_errorf(device, result, "Failed to allocate ESGS ring buffer");
+         goto out;
+      }
+   }
+   if (device->gsvs_ring_bo == NULL) {
+      result = device->winsys_fn->bo->allocate_device_memory(
+         device, TERAKAN_GS_GSVS_RING_SIZE_BYTES, 256, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+         NULL, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &device->gsvs_ring_bo);
+      if (result != VK_SUCCESS) {
+         result = vk_errorf(device, result, "Failed to allocate GSVS ring buffer");
+         goto out;
+      }
+   }
+out:
+   mtx_unlock(&device->gs_rings_mutex);
+   return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -363,7 +399,16 @@ terakan_device_init(struct terakan_device * const device,
    vk_free(&device->vk.alloc, meta_nir_shaders);
 
 
+   device->esgs_ring_bo = NULL;
+   device->gsvs_ring_bo = NULL;
+   if (mtx_init(&device->gs_rings_mutex, mtx_plain) != thrd_success) {
+      result = vk_errorf(physical_device->vk.instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+                         "Failed to initialize the GS rings mutex");
+      goto fail_meta_shaders_bo;
+   }
+
    if (mtx_init(&device->completion_mutex, mtx_plain) != thrd_success) {
+      mtx_destroy(&device->gs_rings_mutex);
       result = vk_errorf(physical_device->vk.instance, VK_ERROR_OUT_OF_HOST_MEMORY,
                          "Failed to initialize the submission mutex");
       goto fail_meta_shaders_bo;
@@ -421,6 +466,7 @@ fail_queues:
    cnd_destroy(&device->completion_condition);
 fail_completion_mutex:
    mtx_destroy(&device->completion_mutex);
+   mtx_destroy(&device->gs_rings_mutex);
 fail_meta_shaders_bo:
    terakan_bo_free(device->meta_shaders_bo, NULL);
 fail_meta_nir_shaders:

@@ -119,6 +119,9 @@ r600_lower_shared_io(nir_shader *nir);
 bool
 r600_lower_fs_special_inputs(nir_shader *nir);
 
+bool
+r600_gs_load_deref_io_to_indirect_per_vertex_input(nir_shader *shader);
+
 void
 r600_lower_and_optimize_nir(nir_shader *sh,
                             const union r600_shader_key *key,

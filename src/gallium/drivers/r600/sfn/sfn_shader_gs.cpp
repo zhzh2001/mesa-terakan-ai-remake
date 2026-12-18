@@ -108,7 +108,7 @@ GeometryShader::process_load_input(nir_intrinsic_instr *instr)
          ShaderInput input(driver_location, location);
          input.set_ring_offset(16 * driver_location);
          add_input(input);
-         m_next_input_ring_offset += 16;
+         m_next_input_ring_offset = MAX2(m_next_input_ring_offset, 16 * (int)(driver_location + 1));
          m_input_mask |= bit;
       }
       return true;
@@ -353,7 +353,7 @@ GeometryShader::load_per_vertex_input_at_addr(nir_intrinsic_instr *instr, PRegis
                                    dest_swz,
                                    addr,
                                    16 * nir_intrinsic_base(instr),
-                                   R600_GS_RING_CONST_BUFFER,
+                                   binding_layout().gs_ring_buffer_id,
                                    nullptr,
                                    fmt);
 

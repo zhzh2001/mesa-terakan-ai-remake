@@ -22,6 +22,7 @@
  */
 
 #include "terakan_shader.h"
+#include "amd/terascale/common/terascale_format.h"
 
 #include "nir/terakan_nir.h"
 #include "terakan_descriptor.h"
@@ -85,9 +86,308 @@ terakan_shader_nir_writes_memory_through_uav(nir_shader * const nir)
    return false;
 }
 
+static uint32_t
+terakan_gs_out_prim_type(enum mesa_prim const output_prim)
+{
+   switch (output_prim) {
+   case MESA_PRIM_POINTS:
+      return V_028A6C_OUTPRIM_TYPE_POINTLIST;
+   case MESA_PRIM_LINES:
+   case MESA_PRIM_LINE_LOOP:
+   case MESA_PRIM_LINE_STRIP:
+      return V_028A6C_OUTPRIM_TYPE_LINESTRIP;
+   case MESA_PRIM_TRIANGLES:
+   case MESA_PRIM_TRIANGLE_STRIP:
+   case MESA_PRIM_TRIANGLE_FAN:
+   default:
+      return V_028A6C_OUTPRIM_TYPE_TRISTRIP;
+   }
+}
+
+static VkResult
+terakan_gs_generate_copy_shader(terakan_shader_impl * const shader,
+                                terakan_device * const device,
+                                terakan_physical_device const & physical_device,
+                                amd_gfx_level const gfx_level,
+                                nir_shader const * const nir,
+                                uint32_t * const vert_itemsize_bytes_out)
+{
+   r600_shader const * const gs_shader = &shader->shader;
+   r600_bytecode * const bc = &shader->gs.copy_bc;
+   unsigned const ocnt = gs_shader->noutput;
+
+   r600_bytecode_init(bc, gfx_level, physical_device.chip_info.chip_family, false);
+   bc->type = PIPE_SHADER_VERTEX;
+   bc->isa = physical_device.isa;
+
+   r600_bytecode_alu alu;
+   r600_bytecode_vtx vtx;
+   r600_bytecode_output output;
+   r600_bytecode_cf *cf_jump = nullptr;
+   r600_bytecode_cf *cf_pop = nullptr;
+   r600_bytecode_cf *last_exp_pos = nullptr;
+   r600_bytecode_cf *last_exp_param = nullptr;
+
+   /* R0.x = R0.x & 0x3fffffff (GSVS ring offset), R0.y = R0.x >> 30 (stream id).
+    * Both instructions are in the same VLIW group so LSHR reads the original R0.x.
+    */
+   std::memset(&alu, 0, sizeof(alu));
+   alu.op = ALU_OP2_AND_INT;
+   alu.src[1].sel = V_SQ_ALU_SRC_LITERAL;
+   alu.src[1].value = 0x3fffffff;
+   alu.dst.write = 1;
+   r600_bytecode_add_alu(bc, &alu);
+
+   std::memset(&alu, 0, sizeof(alu));
+   alu.op = ALU_OP2_LSHR_INT;
+   alu.src[1].sel = V_SQ_ALU_SRC_LITERAL;
+   alu.src[1].value = 0x1e;
+   alu.dst.chan = 1;
+   alu.dst.write = 1;
+   alu.last = 1;
+   r600_bytecode_add_alu(bc, &alu);
+
+   uint32_t vert_itemsize_bytes = 0;
+   for (unsigned i = 0; i < ocnt; ++i) {
+      r600_shader_io const & gs_out = gs_shader->output[i];
+      uint32_t const ring_offset = gs_out.ring_offset;
+      vert_itemsize_bytes = MAX2(vert_itemsize_bytes, ring_offset + 16u);
+
+      std::memset(&vtx, 0, sizeof(vtx));
+      vtx.op = FETCH_OP_VFETCH;
+      vtx.buffer_id = TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC;
+      vtx.fetch_type = SQ_VTX_FETCH_NO_INDEX_OFFSET;
+      vtx.mega_fetch_count = 16;
+      vtx.offset = ring_offset;
+      vtx.dst_gpr = i + 1;
+      vtx.src_gpr = 0;
+      vtx.dst_sel_x = 0;
+      vtx.dst_sel_y = 1;
+      vtx.dst_sel_z = 2;
+      vtx.dst_sel_w = 3;
+      if (gfx_level >= EVERGREEN) {
+         vtx.use_const_fields = 1;
+      } else {
+         vtx.data_format = TERASCALE_FORMAT_INDEX_32_32_32_32_FLOAT;
+      }
+      r600_bytecode_add_vtx(bc, &vtx);
+   }
+
+   /* Stream 0 guard: PRED_SETE_INT __, R0.y, 0 */
+   std::memset(&alu, 0, sizeof(alu));
+   alu.op = ALU_OP2_PRED_SETE_INT;
+   alu.src[0].chan = 1;
+   alu.src[1].sel = V_SQ_ALU_SRC_LITERAL;
+   alu.src[1].value = 0;
+   alu.execute_mask = 1;
+   alu.update_pred = 1;
+   alu.last = 1;
+   bc->force_add_cf = 1;
+   r600_bytecode_add_alu_type(bc, &alu, CF_OP_ALU_PUSH_BEFORE);
+
+   r600_bytecode_add_cfinst(bc, CF_OP_JUMP);
+   cf_jump = bc->cf_last;
+
+   int next_clip_pos = 61;
+   int next_param = 0;
+   bool vs_out_misc_write = false;
+   bool vs_out_point_size = false;
+   bool vs_out_layer = false;
+   bool vs_out_viewport = false;
+   uint32_t spi_vs_out_id[10] = {};
+
+   auto record_param_sid = [&](int const param_idx, int const spi_sid) {
+      assert(param_idx >= 0 && param_idx < 40);
+      unsigned const shift = (param_idx & 3) * 8;
+      spi_vs_out_id[param_idx / 4] |= (uint32_t)(spi_sid & 0xFF) << shift;
+   };
+
+   for (unsigned i = 0; i < ocnt; ++i) {
+      r600_shader_io const & gs_out = gs_shader->output[i];
+      if (gs_out.varying_slot == VARYING_SLOT_CLIP_VERTEX) {
+         continue;
+      }
+
+      std::memset(&output, 0, sizeof(output));
+      output.gpr = i + 1;
+      output.elem_size = 3;
+      output.swizzle_x = 0;
+      output.swizzle_y = 1;
+      output.swizzle_z = 2;
+      output.swizzle_w = 3;
+      output.burst_count = 1;
+      output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_PARAM;
+      output.op = CF_OP_EXPORT;
+
+      switch (gs_out.varying_slot) {
+      case VARYING_SLOT_POS:
+         output.array_base = 60;
+         output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+         break;
+      case VARYING_SLOT_PSIZ:
+         output.array_base = 61;
+         if (next_clip_pos == 61)
+            next_clip_pos = 62;
+         output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+         output.swizzle_y = 7;
+         output.swizzle_z = 7;
+         output.swizzle_w = 7;
+         vs_out_misc_write = true;
+         vs_out_point_size = true;
+         break;
+      case VARYING_SLOT_LAYER:
+         if (gs_out.spi_sid) {
+            output.array_base = next_param++;
+            record_param_sid(output.array_base, gs_out.spi_sid);
+            r600_bytecode_add_output(bc, &output);
+            last_exp_param = bc->cf_last;
+         }
+         output.array_base = 61;
+         if (next_clip_pos == 61)
+            next_clip_pos = 62;
+         output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+         output.swizzle_x = 7;
+         output.swizzle_y = 7;
+         output.swizzle_z = 0;
+         output.swizzle_w = 7;
+         vs_out_misc_write = true;
+         vs_out_layer = true;
+         break;
+      case VARYING_SLOT_VIEWPORT:
+         if (gs_out.spi_sid) {
+            output.array_base = next_param++;
+            record_param_sid(output.array_base, gs_out.spi_sid);
+            r600_bytecode_add_output(bc, &output);
+            last_exp_param = bc->cf_last;
+         }
+         output.array_base = 61;
+         if (next_clip_pos == 61)
+            next_clip_pos = 62;
+         output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+         output.swizzle_x = 7;
+         output.swizzle_y = 7;
+         output.swizzle_z = 7;
+         output.swizzle_w = 0;
+         vs_out_misc_write = true;
+         vs_out_viewport = true;
+         break;
+      case VARYING_SLOT_CLIP_DIST0:
+      case VARYING_SLOT_CLIP_DIST1:
+         if (gs_out.spi_sid) {
+            output.array_base = next_param++;
+            record_param_sid(output.array_base, gs_out.spi_sid);
+            r600_bytecode_add_output(bc, &output);
+            last_exp_param = bc->cf_last;
+         }
+         output.array_base = next_clip_pos++;
+         output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+         break;
+      case VARYING_SLOT_FOGC:
+         output.swizzle_y = 4; /* 0 */
+         output.swizzle_z = 4; /* 0 */
+         output.swizzle_w = 5; /* 1 */
+         break;
+      default:
+         break;
+      }
+
+      if (output.type == V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_PARAM) {
+         output.array_base = next_param++;
+         record_param_sid(output.array_base, gs_out.spi_sid);
+      }
+      r600_bytecode_add_output(bc, &output);
+      if (output.type == V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_PARAM) {
+         last_exp_param = bc->cf_last;
+      } else {
+         last_exp_pos = bc->cf_last;
+      }
+   }
+
+   if (last_exp_pos == nullptr) {
+      std::memset(&output, 0, sizeof(output));
+      output.gpr = 0;
+      output.elem_size = 3;
+      output.swizzle_x = 7;
+      output.swizzle_y = 7;
+      output.swizzle_z = 7;
+      output.swizzle_w = 7;
+      output.burst_count = 1;
+      output.op = CF_OP_EXPORT;
+      output.array_base = 60;
+      output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_POS;
+      r600_bytecode_add_output(bc, &output);
+      last_exp_pos = bc->cf_last;
+   }
+
+   if (last_exp_param == nullptr) {
+      std::memset(&output, 0, sizeof(output));
+      output.gpr = 0;
+      output.elem_size = 3;
+      output.swizzle_x = 7;
+      output.swizzle_y = 7;
+      output.swizzle_z = 7;
+      output.swizzle_w = 7;
+      output.burst_count = 1;
+      output.op = CF_OP_EXPORT;
+      output.array_base = next_param++;
+      output.type = V_SQ_CF_ALLOC_EXPORT_WORD0_SQ_EXPORT_PARAM;
+      r600_bytecode_add_output(bc, &output);
+      last_exp_param = bc->cf_last;
+   }
+
+   last_exp_pos->op = CF_OP_EXPORT_DONE;
+   last_exp_param->op = CF_OP_EXPORT_DONE;
+
+   r600_bytecode_add_cfinst(bc, CF_OP_POP);
+   cf_pop = bc->cf_last;
+   cf_jump->cf_addr = cf_pop->id + 2;
+   cf_jump->pop_count = 1;
+   cf_pop->cf_addr = cf_pop->id + 2;
+   cf_pop->pop_count = 1;
+
+   r600_bytecode_add_cfinst(bc, CF_OP_NOP);
+   bc->cf_last->end_of_program = 1;
+
+   bc->nstack = 1;
+   bc->ngpr = MAX2(bc->ngpr, ocnt + 1);
+
+   if (r600_bytecode_build(bc) != 0) {
+      r600_bytecode_clear(bc);
+      return vk_errorf(device, VK_ERROR_UNKNOWN, "Failed to build GS copy shader bytecode");
+   }
+
+   terakan_shader_static & copy_static = shader->gs.copy_static;
+   copy_static.sq_pgm_resources[0] = S_028844_NUM_GPRS(bc->ngpr) |
+                                     S_028844_STACK_SIZE(bc->nstack) |
+                                     S_028844_DX10_CLAMP(1);
+   copy_static.sq_pgm_resources[1] = S_028848_SINGLE_ROUND(V_SQ_ROUND_NEAREST_EVEN) |
+                                     S_028848_DOUBLE_ROUND(V_SQ_ROUND_NEAREST_EVEN);
+   std::memcpy(copy_static.stage.vs.spi_vs_out_id, spi_vs_out_id, sizeof(spi_vs_out_id));
+   copy_static.stage.vs.spi_vs_out_config = S_0286C4_VS_EXPORT_COUNT(next_param - 1);
+
+   uint32_t const clip_distances_enabled =
+      (((uint32_t)1 << nir->info.clip_distance_array_size) - 1);
+   uint32_t const cull_distances_enabled =
+      (((uint32_t)1 << nir->info.cull_distance_array_size) - 1)
+      << nir->info.clip_distance_array_size;
+   uint32_t const clip_cull_distances_enabled = clip_distances_enabled | cull_distances_enabled;
+   copy_static.stage.vs.pa_cl_vs_out_cntl =
+      clip_distances_enabled | (cull_distances_enabled << 8) |
+      S_02881C_USE_VTX_POINT_SIZE(vs_out_point_size) |
+      S_02881C_USE_VTX_RENDER_TARGET_INDX(vs_out_layer) |
+      S_02881C_USE_VTX_VIEWPORT_INDX(vs_out_viewport) |
+      S_02881C_VS_OUT_MISC_VEC_ENA(vs_out_misc_write) |
+      S_02881C_VS_OUT_CCDIST0_VEC_ENA((clip_cull_distances_enabled & 0b00001111) != 0) |
+      S_02881C_VS_OUT_CCDIST1_VEC_ENA((clip_cull_distances_enabled & 0b11110000) != 0);
+
+   *vert_itemsize_bytes_out = vert_itemsize_bytes;
+   return VK_SUCCESS;
+}
+
 VkResult
 terakan_shader_impl_compile(terakan_shader_impl * const shader, terakan_device * const device,
                             r600_shader_key const * const key, nir_shader * const nir,
+                            r600_shader const * const gs_shader_opt,
                             VkAllocationCallbacks const * const allocator)
 {
    terakan_physical_device const & physical_device = *terakan_device_physical_device(device);
@@ -136,6 +436,10 @@ terakan_shader_impl_compile(terakan_shader_impl * const shader, terakan_device *
     */
    nir->info.writes_memory |= terakan_shader_nir_writes_memory_through_uav(nir);
 
+   if (nir->info.stage == MESA_SHADER_GEOMETRY) {
+      NIR_PASS(_, nir, r600_gs_load_deref_io_to_indirect_per_vertex_input);
+   }
+
    r600_lower_and_optimize_nir(nir, key, gfx_level, &so_info);
 
    if (unlikely(getenv("TERAKAN_DUMP_HANGOVER_VERTEX_NIR") != nullptr) && nir->info.name != nullptr &&
@@ -152,9 +456,10 @@ terakan_shader_impl_compile(terakan_shader_impl * const shader, terakan_device *
    r600::ShaderBindingLayout binding_layout;
    binding_layout.texture_resource_offset = 0;
    binding_layout.keep_all_vertex_inputs = key->vs.keep_all_vertex_inputs;
+   binding_layout.gs_ring_buffer_id = TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC;
 
    r600::Shader * const unscheduled_sfn_shader = r600::Shader::translate_from_nir(
-      nir, &so_info, nullptr, *key, isa_chip_class, chip_info.chip_family, binding_layout);
+      nir, &so_info, const_cast<r600_shader *>(gs_shader_opt), *key, isa_chip_class, chip_info.chip_family, binding_layout);
    if (unscheduled_sfn_shader == nullptr) {
       r600::release_pool();
       return vk_errorf(device, VK_ERROR_UNKNOWN, "Failed to translate the shader from NIR");
@@ -282,6 +587,52 @@ terakan_shader_impl_compile(terakan_shader_impl * const shader, terakan_device *
 
    /* TODO(Triang3l): Correct vertex pipeline stages. */
    switch (nir->info.stage) {
+   case MESA_SHADER_GEOMETRY: {
+      uint32_t vert_itemsize_bytes = 0;
+      VkResult const copy_result = terakan_gs_generate_copy_shader(
+         shader, device, physical_device, gfx_level, nir, &vert_itemsize_bytes);
+      if (copy_result != VK_SUCCESS) {
+         r600_bytecode_clear(&shader->shader.bc);
+         return copy_result;
+      }
+
+      uint32_t const max_vert_out = nir->info.gs.vertices_out;
+      uint32_t cut_val;
+      if (max_vert_out <= 128) {
+         cut_val = V_028A40_GS_CUT_128;
+      } else if (max_vert_out <= 256) {
+         cut_val = V_028A40_GS_CUT_256;
+      } else if (max_vert_out <= 512) {
+         cut_val = V_028A40_GS_CUT_512;
+      } else {
+         cut_val = V_028A40_GS_CUT_1024;
+      }
+
+      uint32_t const invocations = nir->info.gs.invocations;
+      uint32_t const gsvs_itemsize_0 = (vert_itemsize_bytes * max_vert_out) >> 2;
+
+      auto & gs = shader->static_state.stage.gs;
+      gs.vgt_gs_mode = S_028A40_MODE(V_028A40_GS_SCENARIO_G) | S_028A40_CUT_MODE(cut_val);
+      gs.vgt_primitiveid_en =
+         BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_PRIMITIVE_ID) ? 1u : 0u;
+      gs.vgt_gs_max_vert_out = S_028B38_MAX_VERT_OUT(max_vert_out);
+      gs.vgt_gs_out_prim_type = terakan_gs_out_prim_type(nir->info.gs.output_primitive);
+      gs.vgt_gs_instance_cnt = invocations > 1
+                                  ? (S_028B90_CNT(MIN2(invocations, 127u)) | S_028B90_ENABLE(1))
+                                  : 0u;
+      gs.sq_esgs_ring_itemsize = shader->shader.ring_item_sizes[0] >> 2;
+      gs.sq_gs_vert_itemsize[0] = vert_itemsize_bytes >> 2;
+      gs.sq_gs_vert_itemsize[1] = 0;
+      gs.sq_gs_vert_itemsize[2] = 0;
+      gs.sq_gs_vert_itemsize[3] = 0;
+      gs.sq_gsvs_ring_itemsize = gsvs_itemsize_0;
+      gs.sq_gsvs_ring_offset[0] = gsvs_itemsize_0;
+      gs.sq_gsvs_ring_offset[1] = gsvs_itemsize_0;
+      gs.sq_gsvs_ring_offset[2] = gsvs_itemsize_0;
+
+      BITSET_SET(shader->sqk_usage.resources, TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC);
+   } break;
+
    case MESA_SHADER_VERTEX: {
       std::memset(shader->static_state.stage.vs.spi_vs_out_id, 0,
                   sizeof(shader->static_state.stage.vs.spi_vs_out_id));

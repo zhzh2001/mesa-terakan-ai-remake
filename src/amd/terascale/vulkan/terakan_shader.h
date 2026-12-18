@@ -298,6 +298,18 @@ struct terakan_shader_static {
           */
          uint32_t cb_shader_mask;
       } ps;
+
+      struct {
+         uint32_t vgt_gs_mode;
+         uint32_t vgt_primitiveid_en;
+         uint32_t vgt_gs_max_vert_out;
+         uint32_t vgt_gs_out_prim_type;
+         uint32_t vgt_gs_instance_cnt;
+         uint32_t sq_esgs_ring_itemsize;
+         uint32_t sq_gsvs_ring_itemsize;
+         uint32_t sq_gs_vert_itemsize[4];
+         uint32_t sq_gsvs_ring_offset[3];
+      } gs;
    } stage;
 };
 
@@ -364,6 +376,11 @@ struct terakan_shader_impl {
       bool per_sample_invocation;
    } fs;
 
+   struct {
+      struct terakan_shader_static copy_static;
+      struct r600_bytecode copy_bc;
+   } gs;
+
    struct r600_shader shader;
 };
 
@@ -391,6 +408,7 @@ void terakan_shader_impl_finish(struct terakan_shader_impl * shader);
 VkResult terakan_shader_impl_compile(struct terakan_shader_impl * shader,
                                      struct terakan_device * device,
                                      union r600_shader_key const * key, nir_shader * nir,
+                                     struct r600_shader const * gs_shader_opt,
                                      VkAllocationCallbacks const * allocator);
 
 #ifdef __cplusplus

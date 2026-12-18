@@ -33,6 +33,7 @@ namespace r600 {
 struct ShaderBindingLayout {
    uint8_t texture_resource_offset = 0;
    bool keep_all_vertex_inputs = false;
+   int gs_ring_buffer_id = R600_GS_RING_CONST_BUFFER;
 };
 
 class ShaderIO {

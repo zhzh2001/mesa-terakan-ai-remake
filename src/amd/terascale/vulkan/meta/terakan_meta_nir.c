@@ -120,7 +120,8 @@ terakan_meta_nir_compile(struct terakan_device * const device, nir_shader * cons
    }
 
    union r600_shader_key shader_key = {};
-   VkResult const result = terakan_shader_impl_compile(shader_out, device, &shader_key, nir, NULL);
+   VkResult const result =
+      terakan_shader_impl_compile(shader_out, device, &shader_key, nir, NULL, NULL);
    ralloc_free(nir);
    return result;
 }

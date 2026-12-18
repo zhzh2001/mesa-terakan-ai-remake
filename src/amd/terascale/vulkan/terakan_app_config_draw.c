@@ -247,8 +247,11 @@ terakan_app_config_draw_apply_sq_pgm_pre_rasterization(
       tessellation_enable ? MESA_SHADER_TESS_EVAL : MESA_SHADER_VERTEX;
    struct terakan_shader_impl const * const hw_es =
       sw_stages[MESA_SHADER_GEOMETRY] != NULL ? sw_stages[hw_vses_sw_stage] : NULL;
-   /* TODO(Triang3l): Copy shader for the geometry shader. */
-   struct terakan_shader_impl const * const hw_vs = sw_stages[hw_vses_sw_stage];
+   struct terakan_shader_impl const * const hw_vs =
+      geometry_shader_enable ? NULL : sw_stages[hw_vses_sw_stage];
+   struct terakan_shader_static const * const hw_vs_static =
+      geometry_shader_enable ? &sw_stages[MESA_SHADER_GEOMETRY]->gs.copy_static
+                             : (hw_vs != NULL ? &hw_vs->static_state : NULL);
 
    struct terakan_physical_device_chip_info const * const chip_info =
       &terakan_gfx_command_writer_physical_device(command_writer)->chip_info;
@@ -301,9 +304,12 @@ terakan_app_config_draw_apply_sq_pgm_pre_rasterization(
              : S_028B54_VS_EN(tessellation_enable ? V_028B54_VS_STAGE_DS
                                                   : V_028B54_VS_STAGE_REAL)));
 
+   terakan_hw_config_draw_set_gs_state(
+      &command_writer->hw_config_draw,
+      geometry_shader_enable ? &sw_stages[MESA_SHADER_GEOMETRY]->static_state : NULL);
+
    /* Set the shader code. */
-   terakan_hw_config_draw_set_sq_pgm_vs(&command_writer->hw_config_draw,
-                                        hw_vs ? &hw_vs->static_state : NULL);
+   terakan_hw_config_draw_set_sq_pgm_vs(&command_writer->hw_config_draw, hw_vs_static);
    /* The stages preceding the hardware VS are only executed when `VGT_SHADER_STAGES_EN` above
     * enables them, so leaving their registers untouched while they are disabled is harmless.
     */
@@ -414,6 +420,48 @@ terakan_app_config_draw_apply_sq_pgm_pre_rasterization(
    terakan_hw_config_sqk_set_usage_gs(
       &command_writer->hw_config_sqk,
       sw_stages[MESA_SHADER_GEOMETRY] ? &sw_stages[MESA_SHADER_GEOMETRY]->sqk_usage : NULL);
+
+   if (geometry_shader_enable) {
+      struct terakan_device const * const device =
+         terakan_gfx_command_writer_device(command_writer);
+      uint64_t const esgs_va = device->esgs_ring_bo->va;
+      struct terakan_resource_descriptor const esgs_desc = {
+         .resource = {
+            [0] = (uint32_t)esgs_va,
+            [1] = TERAKAN_GS_ESGS_RING_SIZE_BYTES - 1,
+            [2] = S_030008_ENDIAN_SWAP(ENDIAN_NONE) | S_030008_STRIDE(4) |
+                  S_030008_BASE_ADDRESS_HI(esgs_va >> 32) |
+                  S_030008_DATA_FORMAT(TERASCALE_FORMAT_INDEX_32_32_32_32_FLOAT),
+            [3] = S_03000C_UNCACHED(1) | S_03000C_DST_SEL_X(V_03000C_SQ_SEL_X) |
+                  S_03000C_DST_SEL_Y(V_03000C_SQ_SEL_Y) |
+                  S_03000C_DST_SEL_Z(V_03000C_SQ_SEL_Z) |
+                  S_03000C_DST_SEL_W(V_03000C_SQ_SEL_W),
+            [7] = S_03001C_TYPE(V_03001C_SQ_TEX_VTX_VALID_BUFFER),
+         },
+      };
+      terakan_hw_config_sqk_set_resource_gs(&command_writer->hw_config_sqk,
+                                            TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC,
+                                            device->esgs_ring_bo, &esgs_desc);
+
+      uint64_t const gsvs_va = device->gsvs_ring_bo->va;
+      struct terakan_resource_descriptor const gsvs_desc = {
+         .resource = {
+            [0] = (uint32_t)gsvs_va,
+            [1] = TERAKAN_GS_GSVS_RING_SIZE_BYTES - 1,
+            [2] = S_030008_ENDIAN_SWAP(ENDIAN_NONE) | S_030008_STRIDE(4) |
+                  S_030008_BASE_ADDRESS_HI(gsvs_va >> 32) |
+                  S_030008_DATA_FORMAT(TERASCALE_FORMAT_INDEX_32_32_32_32_FLOAT),
+            [3] = S_03000C_UNCACHED(1) | S_03000C_DST_SEL_X(V_03000C_SQ_SEL_X) |
+                  S_03000C_DST_SEL_Y(V_03000C_SQ_SEL_Y) |
+                  S_03000C_DST_SEL_Z(V_03000C_SQ_SEL_Z) |
+                  S_03000C_DST_SEL_W(V_03000C_SQ_SEL_W),
+            [7] = S_03001C_TYPE(V_03001C_SQ_TEX_VTX_VALID_BUFFER),
+         },
+      };
+      terakan_hw_config_sqk_set_resource_vs(&command_writer->hw_config_sqk,
+                                            TERAKAN_RESOURCE_RANGE_NON_PIXEL_STAGE_SPECIFIC,
+                                            device->gsvs_ring_bo, &gsvs_desc);
+   }
 
    /* Update dependent configuration entries. */
 
