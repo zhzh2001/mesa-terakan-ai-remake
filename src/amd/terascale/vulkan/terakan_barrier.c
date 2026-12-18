@@ -230,7 +230,7 @@ terakan_barrier_get_dst_actions(struct terakan_gfx_command_writer const * const 
       /* On chips with a dedicated vertex cache (e.g. Cypress/Barts), VTX fetches used for SSBOs,
        * uniform texel buffers, and non-KCACHE UBOs read through VC rather than TC, matching r600g.
        */
-      if (terakan_device_physical_device(device)->chip_info.has_vertex_cache &&
+      if (for_buffer && terakan_device_physical_device(device)->chip_info.has_vertex_cache &&
           (dst_access & (VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT))) {

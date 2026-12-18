@@ -755,8 +755,10 @@ terakan_gfx_command_writer_before_app_dispatch(
     * Cache visibility between dispatches, however, is governed by Vulkan barriers already tracked
     * in pending_barrier_actions. Flushing the entire CB/RAT cache here unconditionally makes long
     * independent compute chains fully synchronous. */
-   terakan_barrier_emit_actions_unconditionally(
-      command_writer, TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CS);
+   if (command_writer->dirty_barrier_actions & TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CS) {
+      terakan_barrier_emit_actions_unconditionally(
+         command_writer, TERAKAN_BARRIER_ACTION_PARTIAL_FLUSH_CS);
+   }
    terakan_barrier_emit_pending_actions(command_writer, TERAKAN_BARRIER_ACTIONS_ALL);
 
    terakan_app_config_compute_prepare_dispatch(command_writer);
